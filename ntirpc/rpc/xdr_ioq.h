@@ -136,6 +136,7 @@ struct xdr_ioq {
 	uint32_t zc_frag_header;
 	uint32_t zc_cookie_lo;
 	uint32_t zc_outstanding;
+	uint32_t zc_bytes;	/* payload bytes covered by outstanding ZC sends */
 
 #ifdef USE_RPC_RDMA
 	bool rdma_ioq;
