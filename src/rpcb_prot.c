@@ -297,15 +297,35 @@ xdr_rpcb_rmtcallres(XDR *xdrs, struct rpcb_rmtcallres *p)
 }
 
 bool
-xdr_netbuf(XDR *xdrs, struct netbuf *objp)
+xdr_sockaddr_storage(XDR *xdrs, struct sockaddr_storage *objp)
 {
-	bool dummy;
+	bool rc;
+	uint32_t max_len, length;
 
-	if (!xdr_u_int32_t(xdrs, (u_int32_t *) & objp->maxlen)) {
+	/* Over the wire, this is a struct netbuf which has maxlen and len */
+	if (xdrs->x_op == XDR_ENCODE)
+		max_len = sockaddr_len(objp);
+
+	if (!xdr_u_int32_t(xdrs, (u_int32_t *) &max_len)) {
 		return (false);
 	}
-	dummy =
-	    xdr_bytes(xdrs, (char **)&(objp->buf), (u_int *) & (objp->len),
-		      objp->maxlen);
-	return (dummy);
+
+	if (xdrs->x_op == XDR_DECODE && max_len > sizeof(*objp)) {
+		return (false);
+	}
+
+	if (xdrs->x_op == XDR_ENCODE)
+		length = sockaddr_len(objp);
+
+	if (!xdr_u_int32_t(xdrs, (u_int32_t *) &length)) {
+		return (false);
+	}
+
+	if (xdrs->x_op == XDR_DECODE && length > sizeof(*objp)) {
+		return (false);
+	}
+
+	rc = xdr_opaque(xdrs, (char *)objp, length);
+
+	return (rc);
 }

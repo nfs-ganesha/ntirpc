@@ -1896,6 +1896,7 @@ rpc_rdma_ncreatef(const struct rpc_rdma_attr *xa,
 {
 	RDMAXPRT *rdma_xprt;
 	int rc;
+	struct sockaddr_storage *ss;
 
 	if (xa->backlog > 4096) {
 		__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
@@ -1970,32 +1971,14 @@ rpc_rdma_ncreatef(const struct rpc_rdma_attr *xa,
 	}
 
 	/* Initialize xp_local for rpcbind registration */
-	struct sockaddr_storage *ss =
-		(struct sockaddr_storage *)rdma_get_local_addr(rdma_xprt->cm_id);
-	if (ss) {
-		socklen_t len;
+	ss = (struct sockaddr_storage *)rdma_get_local_addr(rdma_xprt->cm_id);
 
-		__rpc_address_setup(&rdma_xprt->sm_dr.xprt.xp_local);
+	rdma_xprt->sm_dr.xprt.xp_local.ss = *ss;
+	rdma_xprt->sm_dr.xprt.xp_local.len = sockaddr_len(ss);
 
-		/* Determine actual address length based on family */
-		if (ss->ss_family == AF_INET)
-			len = sizeof(struct sockaddr_in);
-		else if (ss->ss_family == AF_INET6)
-			len = sizeof(struct sockaddr_in6);
-		else
-			len = sizeof(struct sockaddr_storage);
-
-		memcpy(rdma_xprt->sm_dr.xprt.xp_local.nb.buf, ss, len);
-		rdma_xprt->sm_dr.xprt.xp_local.nb.len = len;
-
-		__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA,
-			"%s() Initialized xp_local: family=%d len=%d",
-			__func__, ss->ss_family, len);
-	} else {
-		__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_WARN,
-			"%s() Could not get local address for xp_local initialization",
-			__func__);
-	}
+	__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA,
+		"%s() Initialized xp_local: family=%d len=%d",
+		__func__, ss->ss_family, rdma_xprt->sm_dr.xprt.xp_local.len);
 
 	__warnx(TIRPC_DEBUG_FLAG_EVENT | TIRPC_DEBUG_FLAG_RPC_RDMA,
 		"%s() RDMA: NFS/RDMA transport ready on port %s recvsz=%llu sendsz=%llu xprt=%p",

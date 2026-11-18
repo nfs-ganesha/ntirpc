@@ -199,7 +199,7 @@ NTIRPC_${NTIRPC_VERSION_BASE} {
     xdr_naccepted_reply;
     xdr_ncallhdr;
     xdr_ncallmsg;
-    xdr_netbuf;
+    xdr_sockaddr_storage;
     xdr_nnetobj;
     xdr_nrejected_reply;
     xdr_nreplymsg;
