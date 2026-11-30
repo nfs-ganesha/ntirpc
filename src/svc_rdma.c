@@ -411,15 +411,21 @@ void
 svc_rdma_ops(SVCXPRT *xprt)
 {
 	static struct xp_ops ops;
+	static bool ops_initialized;
 
-	/* VARIABLES PROTECTED BY ops_lock: ops, xp_type */
+	/* VARIABLES PROTECTED BY ops_lock: ops, ops_initialized, xp_type */
 
 	mutex_lock(&ops_lock);
 
 	/* Fill in type of service */
 	xprt->xp_type = XPRT_RDMA;
 
-	if (ops.xp_recv == NULL) {
+	/* ops.xp_recv stays NULL, so it cannot be used as the initialized
+	 * marker; otherwise the user-data hooks set via SVC_CONTROL would be
+	 * reset on every call.
+	 */
+	if (!ops_initialized) {
+		ops_initialized = true;
 		ops.xp_recv = NULL;
 		ops.xp_stat = svc_rdma_stat;
 		ops.xp_decode = svc_rdma_decode;
