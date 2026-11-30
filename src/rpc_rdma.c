@@ -1801,6 +1801,14 @@ rpc_rdma_destroy(RDMAXPRT *rdma_xprt)
 		mutex_unlock(&rpc_rdma_state.lock);
 	}
 
+	/* xp_ip is allocated with SOCK_NAME_MAX in svc_rdma_rendezvous()
+	 * and clnt_rdma_ncreatef()
+	 */
+	if (rdma_xprt->sm_dr.xprt.xp_ip) {
+		mem_free(rdma_xprt->sm_dr.xprt.xp_ip, SOCK_NAME_MAX);
+		rdma_xprt->sm_dr.xprt.xp_ip = NULL;
+	}
+
 	/* destroy locking last, was initialized first (below).
 	 */
 	cond_destroy(&rdma_xprt->cm_cond);
