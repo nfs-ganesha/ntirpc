@@ -850,29 +850,35 @@ again:
 		errno = 0;
 
 #ifdef USE_TLS
-		/* TLS encrypts into its own buffers; MSG_ZEROCOPY on the
-		 * cleartext iov is not applicable.
+		/*
+		 * TLS encrypts in userspace (or via kTLS); MSG_ZEROCOPY applies
+		 * only on the raw TCP path. Do not strip ZC for plain sockets
+		 * just because USE_TLS was built in.
 		 */
-#if HAVE_TCP_ZEROCOPY
-		use_zc = false;
-		result = svc_tls_send(xprt, &msg, send_flags & ~MSG_ZEROCOPY);
-#else
-		result = svc_tls_send(xprt, &msg, send_flags);
-#endif
-#else
-		result = sendmsg(xprt->xp_fd, &msg, send_flags);
-#if HAVE_TCP_ZEROCOPY
-		/* ENOBUFS: ZC path unavailable; retry once without it. */
-		if (unlikely(result < 0 && use_zc && errno == ENOBUFS)) {
-			__sync_fetch_and_add(&__svc_params->zc_stats.enobufs, 1);
-			__sync_fetch_and_add(&__svc_params->zc_stats.fallback, 1);
-			send_flags &= ~MSG_ZEROCOPY;
+		if (xprt->xp_tls.tls_established) {
 			use_zc = false;
-			errno = 0;
+			result = svc_tls_send(xprt, &msg,
+					      send_flags & ~MSG_ZEROCOPY);
+		} else
+#endif
+		{
 			result = sendmsg(xprt->xp_fd, &msg, send_flags);
+#if HAVE_TCP_ZEROCOPY
+			/* ENOBUFS: ZC path unavailable; retry once without it. */
+			if (unlikely(result < 0 && use_zc &&
+				     errno == ENOBUFS)) {
+				__sync_fetch_and_add(
+					&__svc_params->zc_stats.enobufs, 1);
+				__sync_fetch_and_add(
+					&__svc_params->zc_stats.fallback, 1);
+				send_flags &= ~MSG_ZEROCOPY;
+				use_zc = false;
+				errno = 0;
+				result = sendmsg(xprt->xp_fd, &msg,
+						 send_flags);
+			}
+#endif
 		}
-#endif
-#endif
 
 		error = errno;
 
