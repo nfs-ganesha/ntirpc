@@ -1020,6 +1020,9 @@ xdr_ioq_getstartdatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 	struct xdr_ioq *xioq = XIOQ(xdrs);
 	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
+	if (xdrs->x_flags & XDR_FLAG_RDMA_REASSEMBLED)
+		return start;
+
 	assert(xioq->rdma_ioq);
 	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
 
@@ -1052,6 +1055,9 @@ xdr_ioq_getenddatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 	struct xdr_ioq *xioq = XIOQ(xdrs);
 	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
+	if (xdrs->x_flags & XDR_FLAG_RDMA_REASSEMBLED)
+		return start + datalen;
+
 	assert(xioq->rdma_ioq);
 	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
 
@@ -1083,6 +1089,9 @@ xdr_ioq_getbytes_rdma(XDR *xdrs, char *addr, u_int len)
 	struct xdr_ioq *xioq = XIOQ(xdrs);
 	XDR orig_xdr;
 	int restore_xdr = 0;
+
+	if (xdrs->x_flags & XDR_FLAG_RDMA_REASSEMBLED)
+		return xdr_ioq_getbytes(xdrs, addr, len);
 
 	__warnx(TIRPC_DEBUG_FLAG_XDR, "enter %s: xdata %p xioq %p rdma %d len %u "
 	    "pcount %d qcount %d", __func__, xdrs->x_data, xioq, xioq->rdma_ioq,
@@ -1395,6 +1404,8 @@ xdr_ioq_setpos(XDR *xdrs, u_int pos)
 		 * next buffer. The space between the tail of this buffer and
 		 * the wrap of this buffer is unused and MUST be skipped.
 		 */
+		if (xdrs->x_flags & XDR_FLAG_RDMA_REASSEMBLED)
+			full = len; /* no unwritten space in a received call */
 		if ((pos < len) || (next == NULL && pos <= full)) {
 			/* allow up to the end of the buffer, unless there is
 			 * a next buffer in which case only allow up to the
