@@ -1018,10 +1018,17 @@ xdr_ioq_getstartdatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 {
 	u_int offset = 0;
 	struct xdr_ioq *xioq = XIOQ(xdrs);
-	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
 	assert(xioq->rdma_ioq);
-	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
+
+	/*
+	 * Do not assume anything about the size of the buffer the decoder is
+	 * in.  It is the 8192 byte header buffer when the call came inline
+	 * (RDMA_MSG), but when the whole call was sent as a Position Zero
+	 * Read chunk (RDMA_NOMSG, e.g. a WRITE too big to fit the inline
+	 * size) the decoder is in a read-chunk buffer of the size of the call.
+	 * Only the bytes left in the current buffer matter below.
+	 */
 
 	/* Check if data is not inline.
 	 * If data is inline, it should be part of nfs_buffer itself.
@@ -1050,10 +1057,17 @@ xdr_ioq_getenddatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 {
 	u_int offset = 0;
 	struct xdr_ioq *xioq = XIOQ(xdrs);
-	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
 	assert(xioq->rdma_ioq);
-	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
+
+	/*
+	 * Do not assume anything about the size of the buffer the decoder is
+	 * in.  It is the 8192 byte header buffer when the call came inline
+	 * (RDMA_MSG), but when the whole call was sent as a Position Zero
+	 * Read chunk (RDMA_NOMSG, e.g. a WRITE too big to fit the inline
+	 * size) the decoder is in a read-chunk buffer of the size of the call.
+	 * Only the bytes left in the current buffer matter below.
+	 */
 
 	/* Check if data is not inline.
 	 * If data is inline, it should be part of nfs_buffer itself.
