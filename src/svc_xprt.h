@@ -71,5 +71,7 @@ void svc_xprt_shutdown(void);
 
 #ifdef USE_RPC_RDMA
 int svc_rdma_add_xprt_fd(SVCXPRT *xprt);
+bool svc_rdma_connections_full(void);
+uint32_t svc_rdma_connection_count(void);
 #endif
 #endif				/* TIRPC_SVC_XPRT_H */
