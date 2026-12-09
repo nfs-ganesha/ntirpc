@@ -279,17 +279,14 @@ typedef struct {
 } XDR;
 
 /*
- * The netbuf structure. This structure is defined in <xti.h> on SysV
- * systems, but NetBSD / FreeBSD do not use XTI.
+ * The rpc_address structure.
  *
- * Usually, buf will point to a struct sockaddr, and len and maxlen
- * will contain the length and maximum length of that socket address,
- * respectively.
+ * It contains a struct sockaddr_storage, and len will contain the length of
+ * that socket address.
  */
-struct netbuf {
-	unsigned int maxlen;
-	unsigned int len;
-	void *buf;
+struct rpc_address {
+	struct sockaddr_storage ss;	/* address buffer */
+	socklen_t  len;
 };
 
 /*

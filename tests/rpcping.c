@@ -100,7 +100,7 @@ get_conn_fd(const char *host, int hbport)
 
 			sin->sin_port = htons(hbport);
 			r = connect(fd, (struct sockaddr *) sin,
-				    sizeof(struct sockaddr));
+				    sizeof(struct sockaddr_in));
 			if (!r) {
 				goto done;
 			}
@@ -114,7 +114,7 @@ get_conn_fd(const char *host, int hbport)
 
 			sin6->sin6_port = htons(hbport);
 			r = connect(fd, (struct sockaddr *) sin6,
-				    sizeof(struct sockaddr));
+				    sizeof(struct sockaddr_in6));
 			if (!r) {
 				goto done;
 			}
@@ -353,11 +353,7 @@ int main(int argc, char *argv[])
 		} else if (strcmp(proto, "rdma")) {
 			proto_used = TCP;
 			/* connect to host:port */
-			struct sockaddr_storage ss;
-			struct netbuf raddr = {
-				.buf = &ss,
-				.len = sizeof(ss)
-			};
+			struct sockaddr_storage raddr;
 			int fd = get_conn_fd(host, port);
 
 			if (fd <= 0) {
