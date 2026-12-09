@@ -237,6 +237,9 @@ struct rpc_rdma_xprt {
 					 */
 	bool shared;
 
+	/** Set when this child was charged to svc_xprt_fd.rdma_connections */
+	bool conn_counted;
+
 	enum rdma_transport_state {
 		RDMAXS_INITIAL, 	/* assumes zero, never set */
 		RDMAXS_LISTENING,
