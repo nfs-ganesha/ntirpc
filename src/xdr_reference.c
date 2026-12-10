@@ -60,16 +60,25 @@
  * referenced by a pointer inside the structure that is currently being
  * translated.  pp references a pointer to storage. If *pp is null
  * the  necessary storage is allocated.
- * size is the sizeof the referneced structure.
+ * size is the sizeof the referenced structure (or flexible buffer).
+ * maxsize is the maximum allowed size; checked immediately before allocate.
  * proc is the routine to handle the referenced structure.
  */
 bool
 xdr_reference(XDR *xdrs, void **pp,	/* the pointer to work on */
 	      u_int size,	/* size of the object pointed to */
+	      u_int maxsize,	/* maximum allowed size of that object */
 	      xdrproc_t proc /* xdr routine to handle the object */)
 {
 	void *loc = *pp;
 	bool stat;
+
+	if (size > maxsize) {
+		__warnx(TIRPC_DEBUG_FLAG_ERROR,
+			"%s:%u ERROR size %u > maxsize %u", __func__, __LINE__,
+			size, maxsize);
+		return (false);
+	}
 
 	if (loc == NULL)
 		switch (xdrs->x_op) {
@@ -109,10 +118,12 @@ xdr_reference(XDR *xdrs, void **pp,	/* the pointer to work on */
  *
  * > objpp: Pointer to the pointer to the object.
  * > obj_size: size of the object.
+ * > maxsize: maximum allowed size of the object.
  * > xdr_obj: routine to XDR an object.
  *
  */
-bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, xdrproc_t xdr_obj)
+bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, u_int maxsize,
+		 xdrproc_t xdr_obj)
 {
 
 	bool_t more_data;
@@ -124,5 +135,5 @@ bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, xdrproc_t xdr_obj)
 		*objpp = NULL;
 		return (true);
 	}
-	return (xdr_reference(xdrs, objpp, obj_size, xdr_obj));
+	return (xdr_reference(xdrs, objpp, obj_size, maxsize, xdr_obj));
 }

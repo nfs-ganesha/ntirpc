@@ -94,6 +94,7 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcblist_ptr next;
 	rpcblist_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -111,7 +112,10 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > (1024 * 1024))
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
+				   (u_int) sizeof(rpcblist),
 				   (u_int) sizeof(rpcblist),
 				   (xdrproc_t) xdr_rpcb)) {
 			return (false);
@@ -171,6 +175,7 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcb_entry_list_ptr next;
 	rpcb_entry_list_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -188,7 +193,10 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_entry_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > (1024 * 1024))
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
+				   (u_int) sizeof(rpcb_entry_list),
 				   (u_int) sizeof(rpcb_entry_list),
 				   (xdrproc_t) xdr_rpcb_entry)) {
 			return (false);

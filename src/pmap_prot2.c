@@ -89,6 +89,7 @@ xdr_pmaplist(XDR *xdrs, struct pmaplist **rp)
 	int freeing;
 	struct pmaplist **next = NULL;	/* pacify gcc */
 	bool_t more_elements = false;	/* yes, bool_t */
+	u_int count = 0;
 
 	assert(xdrs != NULL);
 	assert(rp != NULL);
@@ -108,7 +109,11 @@ xdr_pmaplist(XDR *xdrs, struct pmaplist **rp)
 		 */
 		if (freeing)
 			next = &((*rp)->pml_next);
+		else if (xdrs->x_op == XDR_DECODE &&
+			 ++count > (1024 * 1024))
+			return (false);
 		if (!xdr_reference(xdrs, (void **) rp,
+				   (u_int) sizeof(struct pmaplist),
 				   (u_int) sizeof(struct pmaplist),
 				   (xdrproc_t) xdr_pmap))
 			return (false);
