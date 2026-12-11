@@ -1137,8 +1137,21 @@ next_reply:;
 		      & SVC_XPRT_FLAG_IOQ_WRITING)) {
 			mutex_lock(&rec->writeq.qmutex);
 			have = TAILQ_FIRST(&rec->writeq.qh);
+			/*
+			 * An xioq that svc_ioq_write_submit() put on an empty
+			 * writeq carries IOQ_FLAG_WORKING: its own ioq_wpe is
+			 * queued (or about to be) on svc_work_pool, and that
+			 * worker writes it.  Writing it here would destroy it
+			 * while the ioq_wpe inside it is still on the pool
+			 * queue.
+			 */
+			if (have &&
+			    (_IOQ(have)->has_blocked ||
+			     (atomic_fetch_uint16_t(&_IOQ(have)->ioq_s.qflags) &
+			      IOQ_FLAG_WORKING)))
+				have = NULL;
 			mutex_unlock(&rec->writeq.qmutex);
-			if (have && !(_IOQ(have)->has_blocked)) {
+			if (have) {
 				goto next_reply;
 			}
 			/* Nothing to send or socket blocked — drop the flag. */
