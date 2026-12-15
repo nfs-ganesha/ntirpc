@@ -59,6 +59,14 @@ xdr_rpcb(XDR *xdrs, RPCB *objp)
 	return (true);
 }
 
+/* xdrref_proc_t adapter; keep xdr_rpcb as classic xdrproc_t for RPC stubs. */
+static bool
+xdr_rpcb_ref(XDR *xdrs, void *objp, u_int count)
+{
+	(void)count;
+	return xdr_rpcb(xdrs, (RPCB *)objp);
+}
+
 /*
  * rpcblist_ptr implements a linked list.  The RPCL definition from
  * rpcb_prot.x is:
@@ -94,6 +102,7 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcblist_ptr next;
 	rpcblist_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -111,9 +120,11 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > (1024 * 1024))
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
 				   (u_int) sizeof(rpcblist),
-				   (xdrproc_t) xdr_rpcb)) {
+				   1, xdr_rpcb_ref)) {
 			return (false);
 		}
 		if (freeing) {
@@ -159,6 +170,13 @@ xdr_rpcb_entry(XDR *xdrs, rpcb_entry *objp)
 	return (true);
 }
 
+static bool
+xdr_rpcb_entry_ref(XDR *xdrs, void *objp, u_int count)
+{
+	(void)count;
+	return xdr_rpcb_entry(xdrs, (rpcb_entry *)objp);
+}
+
 bool
 xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 {
@@ -171,6 +189,7 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcb_entry_list_ptr next;
 	rpcb_entry_list_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -188,9 +207,11 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_entry_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > (1024 * 1024))
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
 				   (u_int) sizeof(rpcb_entry_list),
-				   (xdrproc_t) xdr_rpcb_entry)) {
+				   1, xdr_rpcb_entry_ref)) {
 			return (false);
 		}
 		if (freeing) {
