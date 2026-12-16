@@ -917,11 +917,37 @@ xdr_ioq_getunit(XDR *xdrs, uint32_t *p)
 
 	while (future > xdrs->x_v.vio_tail) {
 		if (unlikely(xdrs->x_data != xdrs->x_v.vio_tail)) {
-			/* FIXME: insufficient data or unaligned? stop! */
-			__warnx(TIRPC_DEBUG_FLAG_ERROR,
-				"%s() x_data != x_v.vio_tail\n",
-				__func__);
-			return (false);
+			/* The unit spans two buffers. Over TCP each record
+			 * fragment has its own buffer, and RFC 5531 lets a
+			 * fragment hold any number of bytes, so a fragment
+			 * can end inside a unit.
+			 */
+			uint8_t unit[sizeof(uint32_t)];
+			size_t have = (uintptr_t)xdrs->x_v.vio_tail
+				    - (uintptr_t)xdrs->x_data;
+
+			memcpy(unit, xdrs->x_data, have);
+			while (have < sizeof(uint32_t)) {
+				size_t take;
+
+				uv = xdr_ioq_uv_advance(XIOQ(xdrs));
+				if (!uv) {
+					__warnx(TIRPC_DEBUG_FLAG_ERROR,
+						"%s() unit past end of record",
+						__func__);
+					return (false);
+				}
+				xdr_ioq_uv_update(XIOQ(xdrs), uv);
+				take = (uintptr_t)xdrs->x_v.vio_tail
+				     - (uintptr_t)xdrs->x_data;
+				if (take > sizeof(uint32_t) - have)
+					take = sizeof(uint32_t) - have;
+				memcpy(unit + have, xdrs->x_data, take);
+				xdrs->x_data += take;
+				have += take;
+			}
+			*p = (uint32_t)ntohl(*((uint32_t *) unit));
+			return (true);
 		}
 
 		uv = xdr_ioq_uv_advance(XIOQ(xdrs));
