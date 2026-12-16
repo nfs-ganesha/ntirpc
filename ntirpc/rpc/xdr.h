@@ -263,6 +263,13 @@ xdr_tail_update(XDR *xdrs)
 typedef bool(*xdrproc_t) (XDR *, void *);
 
 /*
+ * Child proc for xdr_reference / xdr_pointer.  The third argument is an
+ * outer count (e.g. max entries) passed through from the caller; most
+ * callees ignore it and callers pass 1.
+ */
+typedef bool(*xdrref_proc_t) (XDR *, void *, u_int);
+
+/*
  * Operations defined on a XDR handle
  *
  * XDR  *xdrs;
@@ -669,8 +676,8 @@ extern bool xdr_long(XDR *, long *);
 extern bool xdr_u_long(XDR *, u_long *);
 extern bool xdr_float(XDR *, float *);
 extern bool xdr_double(XDR *, double *);
-extern bool xdr_reference(XDR *, void **, u_int, xdrproc_t);
-extern bool xdr_pointer(XDR *, void **, u_int, xdrproc_t);
+extern bool xdr_reference(XDR *, void **, u_int, u_int, xdrref_proc_t);
+extern bool xdr_pointer(XDR *, void **, u_int, u_int, xdrref_proc_t);
 extern bool xdr_wrapstring(XDR *, char **);
 extern bool xdr_longlong_t(XDR *, quad_t *);
 extern bool xdr_u_longlong_t(XDR *, u_quad_t *);
