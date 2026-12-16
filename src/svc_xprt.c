@@ -309,12 +309,16 @@ svc_xprt_clear(SVCXPRT *xprt)
 		 * this lock (and generation test) prevents repeats.
 		 */
 #ifdef USE_RPC_RDMA
-			if (xprt->xp_rdma)
-				atomic_dec_uint32_t(&svc_xprt_fd.rdma_connections);
-			else
-				atomic_dec_uint32_t(&svc_xprt_fd.connections);
-#else
+		/*
+		 * RDMA sessions are counted via RDMAXPRT.conn_counted
+		 * (see below). Do not dec rdma_connections from tree
+		 * membership — multiple children share one event-channel
+		 * fd and only one sits in the tree.
+		 */
+		if (!xprt->xp_rdma)
 			atomic_dec_uint32_t(&svc_xprt_fd.connections);
+#else
+		atomic_dec_uint32_t(&svc_xprt_fd.connections);
 #endif
 
 		XPRT_AUTO_TRACEPOINT(xprt, xprt_cleared, TRACE_INFO,
@@ -339,6 +343,19 @@ svc_xprt_clear(SVCXPRT *xprt)
 			atomic_fetch_uint32_t(&svc_xprt_fd.connections));
 #endif /* USE_MONITORING */
 	}
+#ifdef USE_RPC_RDMA
+       /*
+        * Per-session RDMA accounting (independent of fd rbtree).
+        */
+       if (xprt->xp_rdma) {
+               RDMAXPRT *rdma_xprt = RDMA_DR(REC_XPRT(xprt));
+
+               if (rdma_xprt->conn_counted) {
+                       atomic_dec_uint32_t(&svc_xprt_fd.rdma_connections);
+                       rdma_xprt->conn_counted = false;
+               }
+       }
+#endif
 }
 
 /**
@@ -511,6 +528,24 @@ svc_xprt_shutdown(void)
 }
 
 #ifdef USE_RPC_RDMA
+bool
+svc_rdma_connections_full(void)
+{
+       u_int max_rdma_connections = __svc_params->max_rdma_connections;
+
+       if (max_rdma_connections == 0)
+               return false;
+
+       return atomic_fetch_uint32_t(&svc_xprt_fd.rdma_connections)
+               >= max_rdma_connections;
+}
+
+uint32_t
+svc_rdma_connection_count(void)
+{
+       return atomic_fetch_uint32_t(&svc_xprt_fd.rdma_connections);
+}
+
 int
 svc_rdma_add_xprt_fd(SVCXPRT *xprt)
 {
@@ -528,18 +563,6 @@ svc_rdma_add_xprt_fd(SVCXPRT *xprt)
 	rwlock_wrlock(&t->lock);
 	nv = opr_rbtree_lookup(&t->t, &sk.fd_node);
 	if (!nv) {
-		u_int max_rdma_connections = __svc_params->max_rdma_connections;
-
-		if (atomic_fetch_uint32_t(&svc_xprt_fd.rdma_connections)
-			>= max_rdma_connections) {
-			rwlock_unlock(&t->lock);
-			__warnx(TIRPC_DEBUG_FLAG_ERROR,
-			    "%s: fd %d max_rdma_connections %u exceeded\n",
-			    __func__, sk.xprt.xp_fd, max_rdma_connections);
-			SVC_DESTROY(&rdma_xprt->sm_dr.xprt);
-			return -1;
-		}
-
 		/* Get ref */
 		SVC_REF(&rdma_xprt->sm_dr.xprt, SVC_REF_FLAG_NONE);
 
@@ -563,10 +586,21 @@ svc_rdma_add_xprt_fd(SVCXPRT *xprt)
 
 		rpc_dplx_rui(rec);
 
-		atomic_inc_uint32_t(&svc_xprt_fd.rdma_connections);
-
 		SVC_RELEASE(&rdma_xprt->sm_dr.xprt, SVC_RELEASE_FLAG_NONE);
+	} else {
+		/*
+		 * Shared event-channel fd already registered by an earlier
+		 * child. Expected; still account *this* session below.
+		 * Max enforcement is done earlier on CONNECT_REQUEST.
+		 */
+		__warnx(TIRPC_DEBUG_FLAG_SVC_XPRT,
+			"%s: fd %d already in xprt tree; accounting session only",
+			__func__, sk.xprt.xp_fd);
 	}
+
+	atomic_inc_uint32_t(&svc_xprt_fd.rdma_connections);
+	rdma_xprt->conn_counted = true;
+
 	rwlock_unlock(&t->lock);
 	return 0;
 }

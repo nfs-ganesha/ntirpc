@@ -74,6 +74,7 @@
 #include "misc/abstract_atomic.h"
 #include "rpc_rdma.h"
 #include "svc_internal.h"
+#include "svc_xprt.h"
 #include "clnt_internal.h"
 
 #ifdef HAVE_VALGRIND_MEMCHECK_H
@@ -1382,16 +1383,48 @@ rpc_rdma_cm_event_handler(RDMAXPRT *ep_rdma_xprt, struct rdma_cm_event *event)
 		__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA,
 			"%s() %p CONNECT_REQUEST",
 			__func__, rdma_xprt);
+		/*
+		 * Sole enforcement point for RPC_Max_RDMA_Connections.
+		 * All server RDMA children enter here before clone/QP setup.
+		 * cm_id is still live — safe to reject. Do not re-check in
+		 * svc_rdma_add_xprt_fd(); the CM thread processes events
+		 * serially so the count cannot race past this gate.
+		 */
+		if (svc_rdma_connections_full()) {
+			__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
+				"%s() %p CONNECT_REQUEST refused: "
+				"rdma_connections %u >= max %u",
+				__func__, rdma_xprt,
+				svc_rdma_connection_count(),
+				__svc_params->max_rdma_connections);
+			(void)rdma_reject(cm_id, NULL, 0);
+			rdma_destroy_id(cm_id);
+			/*
+			 * rc stays 0: caller must not SVC_DESTROY the listen
+			 * xprt (cm_id->context at fetch time is the listener).
+			 */
+			break;
+		}
 		rpc_rdma_state.c_r.id_queue[0] = cm_id;
 		enum xprt_stat rendezvous_status = svc_rdma_rendezvous(&rdma_xprt->sm_dr.xprt);
 		if (rendezvous_status == XPRT_DIED || rendezvous_status == XPRT_DESTROYED) {
 			__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
 				"%s() %p CONNECT_REQUEST rendezvous failed with status %d, "
-				"cleaning up connection attempt",
+				"child cleanup already done by rendezvous/clone",
 				__func__, rdma_xprt, rendezvous_status);
-			/* Clean up the connection attempt */
-			rdma_reject(cm_id, NULL, 0);
-			rc = ECONNREFUSED;
+			/*
+			 * Do not rdma_reject(cm_id): clone/rendezvous may already
+			 * have SVC_DESTROY()'d the child and rdma_destroy_id()'d
+			 * this cm_id. Rejecting it UAFs in librdmacm
+			 * reject_with_reason().
+			 *
+			 * Do not return ECONNREFUSED: caller would SVC_DESTROY
+			 * cm_id->context from before this handler (listen xprt).
+			 *
+			 * Drop the handoff slot only on failure (cm_id may be
+			 * freed). Success is overwritten by the next request.
+			 */
+			rpc_rdma_state.c_r.id_queue[0] = NULL;
 		}
 
 		break;
