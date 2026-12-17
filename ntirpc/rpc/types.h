@@ -49,6 +49,8 @@
 #include <inttypes.h>
 
 #include "haproxy.h"
+#include "netinet/in.h"
+#include "sys/un.h"
 
 #if defined(_WIN32)
 
@@ -248,17 +250,47 @@ mem_strdup_(const char *s, const char *file, int line, const char *function)
 
 /*
  * The netbuf structure is used for transport-independent address storage.
+ * We don't actually use it, all uses have been replaced by sockaddr_storage
+ * but the wire protocol for a few rpcbind functions uses netbuf which we
+ * just translate immediately to sockaddr_storage.
+ *
+ * Conditional compile it out so no one actually uses it.
  */
+#if 0
 struct netbuf {
 	unsigned int maxlen;
 	unsigned int len;
 	void *buf;
 };
+#endif
 
 struct rpc_address {
-	struct netbuf nb;
 	struct sockaddr_storage ss;	/* address buffer */
+	socklen_t  len;
 };
+
+static inline socklen_t sockaddr_len(const struct sockaddr_storage *ss)
+{
+	switch (ss->ss_family) {
+	case AF_INET:
+		return sizeof(struct sockaddr_in);
+#ifdef INET6
+	case AF_INET6:
+		return sizeof(struct sockaddr_in6);
+#endif
+	case AF_LOCAL:
+	{
+		struct sockaddr_un *un = (struct sockaddr_un *)ss;
+		return SUN_LEN(un);
+	}
+#ifdef RPC_VSOCK
+	case AF_VSOCK:
+		return sizeof(struct sockaddr_vm);
+#endif /* VSOCK */
+	default:
+		return sizeof(struct sockaddr_storage);
+	}
+}
 
 /*
  * The network id struct is used in combination with the client address
@@ -283,7 +315,7 @@ struct network_id {
  */
 
 struct t_bind {
-	struct netbuf addr;
+	struct sockaddr_storage addr;
 	unsigned int qlen;
 };
 

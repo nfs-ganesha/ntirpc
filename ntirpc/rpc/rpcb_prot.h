@@ -467,18 +467,12 @@ extern bool xdr_rpcb_stat_byvers(XDR *, rpcb_stat_byvers);
 bool xdr_rpcb_stat_byvers();
 #endif				/* Old Style C */
 
-/*
- * We don't define netbuf in RPCL, since it would contain structure member
- * names that would conflict with the definition of struct netbuf in
- * <tiuser.h>.  Instead we merely declare the XDR routine xdr_netbuf() here,
- * and implement it ourselves in rpc/rpcb_prot.c.
- */
 #ifdef __cplusplus
 extern "C" {
-	bool xdr_netbuf(XDR *, struct netbuf *);
+	bool xdr_sockaddr_storage(XDR *, struct sockaddr_storage *);
 }
 #else				/* __STDC__ */
-extern bool xdr_netbuf(XDR *, struct netbuf *);
+extern bool xdr_sockaddr_storage(XDR *, struct sockaddr_storage *);
 
 #endif
 
@@ -660,13 +654,15 @@ extern "C" {
 }
 #define RPCBPROC_UADDR2TADDR ((u_int32_t)7)
 extern "C" {
-	struct netbuf *rpcbproc_uaddr2taddr_3(char **, CLIENT *);
-	struct netbuf *rpcbproc_uaddr2taddr_3_svc(char **, struct svc_req *);
+	struct sockaddr_storage *rpcbproc_uaddr2taddr_3(char **, CLIENT *);
+	struct sockaddr_storage *rpcbproc_uaddr2taddr_3_svc(char **,
+							    struct svc_req *);
 }
 #define RPCBPROC_TADDR2UADDR ((u_int32_t)8)
 extern "C" {
-	char **rpcbproc_taddr2uaddr_3(struct netbuf *, CLIENT *);
-	char **rpcbproc_taddr2uaddr_3_svc(struct netbuf *, struct svc_req *);
+	char **rpcbproc_taddr2uaddr_3(struct sockaddr_storage *, CLIENT *);
+	char **rpcbproc_taddr2uaddr_3_svc(struct sockaddr_storage *,
+					  struct svc_req *);
 }
 #elif __STDC__
 #define RPCBPROC_SET ((u_int32_t)1)
@@ -689,11 +685,13 @@ extern rpcb_rmtcallres *rpcbproc_callit_3_svc(rpcb_rmtcallargs *,
 extern u_int *rpcbproc_gettime_3(void *, CLIENT *);
 extern u_int *rpcbproc_gettime_3_svc(void *, struct svc_req *);
 #define RPCBPROC_UADDR2TADDR ((u_int32_t)7)
-extern struct netbuf *rpcbproc_uaddr2taddr_3(char **, CLIENT *);
-extern struct netbuf *rpcbproc_uaddr2taddr_3_svc(char **, struct svc_req *);
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_3(char **, CLIENT *);
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_3_svc(char **,
+							   struct svc_req *);
 #define RPCBPROC_TADDR2UADDR ((u_int32_t)8)
-extern char **rpcbproc_taddr2uaddr_3(struct netbuf *, CLIENT *);
-extern char **rpcbproc_taddr2uaddr_3_svc(struct netbuf *, struct svc_req *);
+extern char **rpcbproc_taddr2uaddr_3(struct sockaddr_storage *, CLIENT *);
+extern char **rpcbproc_taddr2uaddr_3_svc(struct sockaddr_storage *,
+					 struct svc_req *);
 
 #else				/* Old Style C */
 #define RPCBPROC_SET ((u_int32_t)1)
@@ -715,8 +713,8 @@ extern rpcb_rmtcallres *rpcbproc_callit_3_svc();
 extern u_int *rpcbproc_gettime_3();
 extern u_int *rpcbproc_gettime_3_svc();
 #define RPCBPROC_UADDR2TADDR ((u_int32_t)7)
-extern struct netbuf *rpcbproc_uaddr2taddr_3();
-extern struct netbuf *rpcbproc_uaddr2taddr_3_svc();
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_3();
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_3_svc();
 #define RPCBPROC_TADDR2UADDR ((u_int32_t)8)
 extern char **rpcbproc_taddr2uaddr_3();
 extern char **rpcbproc_taddr2uaddr_3_svc();
@@ -741,10 +739,12 @@ extern "C" {
 					       struct svc_req *);
 	u_int *rpcbproc_gettime_4(void *, CLIENT *);
 	u_int *rpcbproc_gettime_4_svc(void *, struct svc_req *);
-	struct netbuf *rpcbproc_uaddr2taddr_4(char **, CLIENT *);
-	struct netbuf *rpcbproc_uaddr2taddr_4_svc(char **, struct svc_req *);
-	char **rpcbproc_taddr2uaddr_4(struct netbuf *, CLIENT *);
-	char **rpcbproc_taddr2uaddr_4_svc(struct netbuf *, struct svc_req *);
+	struct sockaddr_storage *rpcbproc_uaddr2taddr_4(char **, CLIENT *);
+	struct sockaddr_storage *rpcbproc_uaddr2taddr_4_svc(char **,
+							    struct svc_req *);
+	char **rpcbproc_taddr2uaddr_4(struct sockaddr_storage *, CLIENT *);
+	char **rpcbproc_taddr2uaddr_4_svc(struct sockaddr_storage *,
+					  struct svc_req *);
 }
 #define RPCBPROC_GETVERSADDR ((u_int32_t)9)
 extern "C" {
@@ -783,10 +783,12 @@ extern rpcb_rmtcallres *rpcbproc_bcast_4_svc(rpcb_rmtcallargs *,
 					     struct svc_req *);
 extern u_int *rpcbproc_gettime_4(void *, CLIENT *);
 extern u_int *rpcbproc_gettime_4_svc(void *, struct svc_req *);
-extern struct netbuf *rpcbproc_uaddr2taddr_4(char **, CLIENT *);
-extern struct netbuf *rpcbproc_uaddr2taddr_4_svc(char **, struct svc_req *);
-extern char **rpcbproc_taddr2uaddr_4(struct netbuf *, CLIENT *);
-extern char **rpcbproc_taddr2uaddr_4_svc(struct netbuf *, struct svc_req *);
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_4(char **, CLIENT *);
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_4_svc(char **,
+							   struct svc_req *);
+extern char **rpcbproc_taddr2uaddr_4(struct sockaddr_storage *, CLIENT *);
+extern char **rpcbproc_taddr2uaddr_4_svc(struct sockaddr_storage *,
+					 struct svc_req *);
 #define RPCBPROC_GETVERSADDR ((u_int32_t)9)
 extern char **rpcbproc_getversaddr_4(rpcb *, CLIENT *);
 extern char **rpcbproc_getversaddr_4_svc(rpcb *, struct svc_req *);
@@ -816,8 +818,8 @@ extern rpcb_rmtcallres *rpcbproc_bcast_4();
 extern rpcb_rmtcallres *rpcbproc_bcast_4_svc();
 extern u_int *rpcbproc_gettime_4();
 extern u_int *rpcbproc_gettime_4_svc();
-extern struct netbuf *rpcbproc_uaddr2taddr_4();
-extern struct netbuf *rpcbproc_uaddr2taddr_4_svc();
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_4();
+extern struct sockaddr_storage *rpcbproc_uaddr2taddr_4_svc();
 extern char **rpcbproc_taddr2uaddr_4();
 extern char **rpcbproc_taddr2uaddr_4_svc();
 #define RPCBPROC_GETVERSADDR ((u_int32_t)9)
