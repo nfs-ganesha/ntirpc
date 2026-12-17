@@ -617,7 +617,18 @@ xdr_rdma_buf_pool_destroy_locked(struct poolq_head *ioqh,
 	/* pool_head may not be initialized, so check for qcount */
 	if (ioqh->qcount && !TAILQ_EMPTY(&ioqh->qh)) {
 
-		assert(io_buf->refs == 0);
+		/*
+		 * On a clean TIMEWAIT_EXIT teardown io_buf->refs is always 0
+		 * here.  When the transport is force-destroyed from a CQ error
+		 * callback (xdr_rdma_destroy_callback_recv → SVC_DESTROY) the
+		 * QP is already gone so no more completions will arrive for the
+		 * outstanding cbcs; it is safe to free the pool despite the
+		 * non-zero ref count.
+		 */
+		if (io_buf->refs != 0)
+			__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
+			    "%s() io_buf %p refs %u non-zero at destroy (force-destroy path)",
+			    __func__, io_buf, io_buf->refs);
 
 		struct poolq_entry *have = TAILQ_FIRST(&ioqh->qh);
 
@@ -643,12 +654,28 @@ xdr_rdma_buf_pool_destroy_locked(struct poolq_head *ioqh,
 			xdr_rdma_ioq_uv_destroy(IOQ_(have));
 			have = next;
 		}
-		if (0 == atomic_fetch_uint64_t(&io_buf->buf_count)) {
+		/*
+		 * Deregister the MR and free the DMA buffer when:
+		 *   buf_count == 0 : clean path — all uv entries were freed
+		 *                    by the pool walk above.
+		 *   io_buf->refs != 0 : force-destroy path — checked-out uv
+		 *                    entries kept buf_count > 0, but the QP is
+		 *                    already destroyed so the hardware cannot
+		 *                    DMA through the MR; deregister and free
+		 *                    now.  Those uv structs are freed later by
+		 *                    rdma_destroy_cbcs().
+		 * Guard with io_buf->mr != NULL: for IO_BUF_ALL io_bufs
+		 * rdma_destroy_io_bufs() calls us once per sub-pool (up to 4
+		 * times); the first call frees the MR, subsequent calls must
+		 * skip it.
+		 */
+		if (io_buf->mr &&
+			((0 == atomic_fetch_uint64_t(&io_buf->buf_count)) ||
+			 io_buf->refs != 0)) {
 			RDMAXPRT *rdma_xprt = (RDMAXPRT *)io_buf->ctx;
-			assert(io_buf->mr);
 			if (xdr_rdma_dereg_mr(rdma_xprt, io_buf->mr,
 			    io_buf->buffer_aligned, io_buf->buffer_total))
-				__warnx(TIRPC_DEBUG_FLAG_ERROR,
+				__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
 				    "%s() dereg_mr failed xprt %p io_buf %p",
 				    __func__, rdma_xprt, io_buf);
 			io_buf->mr = NULL;
@@ -766,6 +793,9 @@ xdr_ioq_setup(struct xdr_ioq *xioq)
 	xdrs->x_flags = XDR_FLAG_VIO;
 
 	xioq->id = atomic_inc_uint64_t(&next_id);
+	xioq->zc_frag_header = 0;
+	xioq->zc_cookie_lo = 0;
+	xioq->zc_outstanding = 0;
 }
 
 struct xdr_ioq *
@@ -887,11 +917,37 @@ xdr_ioq_getunit(XDR *xdrs, uint32_t *p)
 
 	while (future > xdrs->x_v.vio_tail) {
 		if (unlikely(xdrs->x_data != xdrs->x_v.vio_tail)) {
-			/* FIXME: insufficient data or unaligned? stop! */
-			__warnx(TIRPC_DEBUG_FLAG_ERROR,
-				"%s() x_data != x_v.vio_tail\n",
-				__func__);
-			return (false);
+			/* The unit spans two buffers. Over TCP each record
+			 * fragment has its own buffer, and RFC 5531 lets a
+			 * fragment hold any number of bytes, so a fragment
+			 * can end inside a unit.
+			 */
+			uint8_t unit[sizeof(uint32_t)];
+			size_t have = (uintptr_t)xdrs->x_v.vio_tail
+				    - (uintptr_t)xdrs->x_data;
+
+			memcpy(unit, xdrs->x_data, have);
+			while (have < sizeof(uint32_t)) {
+				size_t take;
+
+				uv = xdr_ioq_uv_advance(XIOQ(xdrs));
+				if (!uv) {
+					__warnx(TIRPC_DEBUG_FLAG_ERROR,
+						"%s() unit past end of record",
+						__func__);
+					return (false);
+				}
+				xdr_ioq_uv_update(XIOQ(xdrs), uv);
+				take = (uintptr_t)xdrs->x_v.vio_tail
+				     - (uintptr_t)xdrs->x_data;
+				if (take > sizeof(uint32_t) - have)
+					take = sizeof(uint32_t) - have;
+				memcpy(unit + have, xdrs->x_data, take);
+				xdrs->x_data += take;
+				have += take;
+			}
+			*p = (uint32_t)ntohl(*((uint32_t *) unit));
+			return (true);
 		}
 
 		uv = xdr_ioq_uv_advance(XIOQ(xdrs));
@@ -988,10 +1044,17 @@ xdr_ioq_getstartdatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 {
 	u_int offset = 0;
 	struct xdr_ioq *xioq = XIOQ(xdrs);
-	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
 	assert(xioq->rdma_ioq);
-	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
+
+	/*
+	 * Do not assume anything about the size of the buffer the decoder is
+	 * in.  It is the 8192 byte header buffer when the call came inline
+	 * (RDMA_MSG), but when the whole call was sent as a Position Zero
+	 * Read chunk (RDMA_NOMSG, e.g. a WRITE too big to fit the inline
+	 * size) the decoder is in a read-chunk buffer of the size of the call.
+	 * Only the bytes left in the current buffer matter below.
+	 */
 
 	/* Check if data is not inline.
 	 * If data is inline, it should be part of nfs_buffer itself.
@@ -1020,10 +1083,17 @@ xdr_ioq_getenddatapos_rdma(XDR *xdrs, u_int start, u_int datalen)
 {
 	u_int offset = 0;
 	struct xdr_ioq *xioq = XIOQ(xdrs);
-	struct xdr_ioq_uv *uv = IOQV(xioq->xdrs[0].x_base);
 
 	assert(xioq->rdma_ioq);
-	assert(ioquv_size(uv) == RDMA_HDR_CHUNK_SZ);
+
+	/*
+	 * Do not assume anything about the size of the buffer the decoder is
+	 * in.  It is the 8192 byte header buffer when the call came inline
+	 * (RDMA_MSG), but when the whole call was sent as a Position Zero
+	 * Read chunk (RDMA_NOMSG, e.g. a WRITE too big to fit the inline
+	 * size) the decoder is in a read-chunk buffer of the size of the call.
+	 * Only the bytes left in the current buffer matter below.
+	 */
 
 	/* Check if data is not inline.
 	 * If data is inline, it should be part of nfs_buffer itself.

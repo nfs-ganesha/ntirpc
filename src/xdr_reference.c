@@ -59,14 +59,16 @@
  * xdr_reference is for recursively translating a structure that is
  * referenced by a pointer inside the structure that is currently being
  * translated.  pp references a pointer to storage. If *pp is null
- * the  necessary storage is allocated.
- * size is the sizeof the referneced structure.
+ * the necessary storage is allocated.
+ * size is the sizeof the referenced structure (or flexible buffer).
+ * count is passed through to proc (outer max entries; use 1 if unused).
  * proc is the routine to handle the referenced structure.
  */
 bool
 xdr_reference(XDR *xdrs, void **pp,	/* the pointer to work on */
 	      u_int size,	/* size of the object pointed to */
-	      xdrproc_t proc /* xdr routine to handle the object */)
+	      u_int count,	/* outer count passed through to proc */
+	      xdrref_proc_t proc /* xdr routine to handle the object */)
 {
 	void *loc = *pp;
 	bool stat;
@@ -84,7 +86,7 @@ xdr_reference(XDR *xdrs, void **pp,	/* the pointer to work on */
 			break;
 		}
 
-	stat = (*proc) (xdrs, loc);
+	stat = (*proc) (xdrs, loc, count);
 
 	if (xdrs->x_op == XDR_FREE) {
 		mem_free(loc, size);
@@ -109,10 +111,12 @@ xdr_reference(XDR *xdrs, void **pp,	/* the pointer to work on */
  *
  * > objpp: Pointer to the pointer to the object.
  * > obj_size: size of the object.
+ * > count: outer count passed through to xdr_obj (use 1 if unused).
  * > xdr_obj: routine to XDR an object.
  *
  */
-bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, xdrproc_t xdr_obj)
+bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, u_int count,
+		 xdrref_proc_t xdr_obj)
 {
 
 	bool_t more_data;
@@ -124,5 +128,5 @@ bool xdr_pointer(XDR *xdrs, void **objpp, u_int obj_size, xdrproc_t xdr_obj)
 		*objpp = NULL;
 		return (true);
 	}
-	return (xdr_reference(xdrs, objpp, obj_size, xdr_obj));
+	return (xdr_reference(xdrs, objpp, obj_size, count, xdr_obj));
 }

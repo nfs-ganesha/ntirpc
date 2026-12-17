@@ -26,6 +26,7 @@
 #include "config.h"
 
 #include <sys/types.h>
+#include <sys/socket.h>
 #include <sys/poll.h>
 #include <stdint.h>
 #include <err.h>
@@ -96,6 +97,11 @@ static_assert(sizeof(union svc_epoll_data) == sizeof(union epoll_data),
 		"incorrect size for svc_epoll_data");
 
 #define SVC_NO_XPRT_UNIQUE_ID	0
+/* Tag send-side epoll registrations so EPOLLERR-only can rearm the right
+ * oneshot (recv uses xp_fd, send uses xp_fd_send; both store xp_fd in
+ * user data for lookup). xp_unique_id must stay in the low 31 bits.
+ */
+#define SVC_EPOLL_SEND_FLAG	0x80000000u
 
 static uint32_t round_robin;
 /*static*/ uint32_t wakeups;
@@ -198,12 +204,18 @@ void svc_rqst_rec_destroy(struct svc_rqst_rec *sr_rec)
 		close(sr_rec->ev_u.epoll.epoll_fd);
 		sr_rec->ev_u.epoll.epoll_fd = -1;
 	}
+
 	if (sr_rec->ev_u.epoll.events != NULL) {
+		__warnx(TIRPC_DEBUG_FLAG_SVC_RQST,
+			"%s: sr_rec %p free epoll events %p",
+			__func__, sr_rec, sr_rec->ev_u.epoll.events);
 		mem_free(sr_rec->ev_u.epoll.events,
 			 sr_rec->ev_u.epoll.max_events *
 			 sizeof(struct epoll_event));
 		sr_rec->ev_u.epoll.events = NULL;
+		sr_rec->ev_u.epoll.max_events = 0;
 	}
+
 	sr_rec->ev_u.epoll.sv1_added = false;
 #endif
 }
@@ -508,10 +520,6 @@ svc_rqst_new_evchan(uint32_t *chan_id /* OUT */, void *u_data, uint32_t flags)
 			__warnx(TIRPC_DEBUG_FLAG_ERROR,
 				"%s: epoll_create failed (%d)", __func__,
 				errno);
-			mem_free(sr_rec->ev_u.epoll.events,
-				 sr_rec->ev_u.epoll.max_events *
-				 sizeof(struct epoll_event));
-			sr_rec->ev_u.epoll.events = NULL;
 			code = EINVAL;
 			goto fail;
 		}
@@ -796,10 +804,17 @@ svc_rqst_rearm_events_locked(SVCXPRT *xprt, uint16_t ev_flags)
 		}
 
 		if (ev_flags & SVC_XPRT_FLAG_ADDED_SEND) {
+			union svc_epoll_data send_data = {
+				.data.fd = rec->xprt.xp_fd,
+				.data.unique_id = rec->xprt.xp_unique_id |
+						 SVC_EPOLL_SEND_FLAG
+			};
+
 			ev = &rec->ev_u.epoll.event_send;
 
 			/* wait for write events, edge triggered, oneshot */
 			ev->events = EPOLLONESHOT | EPOLLOUT | EPOLLET;
+			ev->data.u64 = send_data.serialized_data;
 
 			/* rearm in epoll vector */
 			code = epoll_ctl(sr_rec->ev_u.epoll.epoll_fd,
@@ -853,9 +868,13 @@ svc_rqst_hook_events(struct rpc_dplx_rec *rec, struct svc_rqst_rec *sr_rec,
 		     uint16_t ev_flags)
 {
 	int code = EINVAL;
-	const union svc_epoll_data ev_data = {
+	const union svc_epoll_data ev_data_recv = {
 			.data.fd = rec->xprt.xp_fd,
 			.data.unique_id = rec->xprt.xp_unique_id};
+	const union svc_epoll_data ev_data_send = {
+			.data.fd = rec->xprt.xp_fd,
+			.data.unique_id = rec->xprt.xp_unique_id |
+					 SVC_EPOLL_SEND_FLAG};
 
 	XPRT_AUTO_TRACEPOINT(&rec->xprt, hook, TRACE_DEBUG,
 		"Hook. ev_flags: {}", ev_flags);
@@ -892,7 +911,7 @@ svc_rqst_hook_events(struct rpc_dplx_rec *rec, struct svc_rqst_rec *sr_rec,
 			ev = &rec->ev_u.epoll.event_recv;
 
 			/* set up epoll user data */
-			ev->data.u64 = ev_data.serialized_data;
+			ev->data.u64 = ev_data_recv.serialized_data;
 
 			/* wait for read events, level triggered, oneshot */
 			ev->events = EPOLLONESHOT | EPOLLIN;
@@ -932,7 +951,7 @@ svc_rqst_hook_events(struct rpc_dplx_rec *rec, struct svc_rqst_rec *sr_rec,
 			ev = &rec->ev_u.epoll.event_send;
 
 			/* set up epoll user data.  Lookup needs the primary FD */
-			ev->data.u64 = ev_data.serialized_data;
+			ev->data.u64 = ev_data_send.serialized_data;
 
 			/* wait for write events, edge triggered, oneshot */
 			ev->events = EPOLLONESHOT | EPOLLOUT | EPOLLET;
@@ -1055,9 +1074,9 @@ svc_rqst_evchan_write(SVCXPRT *xprt, struct xdr_ioq *xioq, bool has_blocked)
 		return (ENOENT);
 	}
 
+#if defined(TIRPC_EPOLL)
 	rec->ev_u.epoll.xioq_send = xioq;
 
-#if defined(TIRPC_EPOLL)
 	if (sr_rec->ev_type == SVC_EVENT_EPOLL) {
 		/* For send we need to dup the xprt fd */
 		if (xprt->xp_fd_send == -1) {
@@ -1220,7 +1239,9 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 		.tv_sec = 0,
 		.tv_nsec = 0,
 	};
+	int release_count = 0;
 
+again:
 	while (atomic_postset_uint16_t_bits(&rec->xprt.xp_flags,
 			SVC_XPRT_FLAG_IOQ_WRITING)
 	       & SVC_XPRT_FLAG_IOQ_WRITING) {
@@ -1229,16 +1250,34 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 			"xprt is being transmitted by another thread, can't clear");
 	}
 
-	int release_count = 0;
 	mutex_lock(&rec->writeq.qmutex);
 	have = TAILQ_FIRST(&rec->writeq.qh);
-	while(have != NULL) {
+	while (have != NULL) {
 		xioq = _IOQ(have);
-		while (atomic_postset_uint16_t_bits(&(xioq->ioq_s.qflags),
-						    IOQ_FLAG_WORKING)
-		       & IOQ_FLAG_WORKING) {
-			nanosleep(&ts, NULL);
-			/* We can't clear request when it is in work pool */
+		/*
+		 * postset returns previous flags. If WORKING was already set,
+		 * ioq_wpe is still on/in the svc work pool - drop locks and
+		 * wait (holding them deadlocks svc_ioq_write). If clear, we
+		 * claimed the entry and may free it.
+		 */
+		if (atomic_postset_uint16_t_bits(&xioq->ioq_s.qflags,
+						 IOQ_FLAG_WORKING) &
+		    IOQ_FLAG_WORKING) {
+			mutex_unlock(&rec->writeq.qmutex);
+			atomic_clear_uint16_t_bits(&rec->xprt.xp_flags,
+						   SVC_XPRT_FLAG_IOQ_WRITING);
+			/*
+			 * If ioq_wpe is still only queued, cancel it so we
+			 * do not wait forever when every worker is blocked
+			 * (e.g. nsm_mutex). If already running, wait.
+			 */
+			if (work_pool_cancel(&svc_work_pool, &xioq->ioq_wpe)) {
+				atomic_clear_uint16_t_bits(&xioq->ioq_s.qflags,
+							   IOQ_FLAG_WORKING);
+			} else {
+				nanosleep(&ts, NULL);
+			}
+			goto again;
 		}
 
 		release_count++;
@@ -1248,9 +1287,14 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 	}
 	mutex_unlock(&rec->writeq.qmutex);
 
-	for(int i = 0; i < release_count; i++) {
+	atomic_clear_uint16_t_bits(&rec->xprt.xp_flags,
+				   SVC_XPRT_FLAG_IOQ_WRITING);
+
+	for (int i = 0; i < release_count; i++)
 		SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
-	}
+
+	/* Also drop any replies still waiting on MSG_ZEROCOPY completion. */
+	svc_ioq_zc_release_all(&rec->xprt);
 }
 
 /*
@@ -1548,7 +1592,8 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
 	}
 	/* At this point, we have a ref on the xprt, and know it's valid */
 	/* verify that indeed this is the xprt as of the event. */
-	if (ev_data.data.unique_id != xprt->xp_unique_id) {
+	if ((ev_data.data.unique_id & ~SVC_EPOLL_SEND_FLAG) !=
+	    xprt->xp_unique_id) {
 		NTIRPC_AUTO_TRACEPOINT(xprt, unique_id_mismatch, TRACE_INFO,
 				"xprt for fd = {} found with unique_id = {}, but event unique_id = {}",
 				ev_data.data.fd, xprt->xp_unique_id,
@@ -1565,10 +1610,11 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
 	rec = REC_XPRT(xprt);
 
 	__warnx(TIRPC_DEBUG_FLAG_SVC_RQST,
-		"%s: event %p %08x%s%s rpc_dplx_rec %p (sr_rec %p)",
+		"%s: event %p %08x%s%s%s rpc_dplx_rec %p (sr_rec %p)",
 		__func__, ev, ev->events,
 		ev->events & EPOLLIN ? " RECV" : "",
 		ev->events & EPOLLOUT ? " SEND" : "",
+		ev->events & EPOLLERR ? " ERR" : "",
 		rec, sr_rec);
 
 #if USE_TLS
@@ -1584,6 +1630,51 @@ tls_dpr:
 		ev_flag = SVC_XPRT_FLAG_ADDED_SEND;
 		ioq = rec->ev_u.epoll.xioq_send;
 		fun = svc_rqst_xprt_task_send;
+	} else if (ev->events & EPOLLERR) {
+		/*
+		 * ERR alone (typical MSG_ZEROCOPY completion). ONESHOT
+		 * already disarmed this registration — rearm the same side
+		 * or recv/send stays hung forever. Lone EPOLLHUP is left to
+		 * the unhandled path (connection is going away).
+		 */
+		const bool is_send =
+			(ev_data.data.unique_id & SVC_EPOLL_SEND_FLAG) != 0;
+		uint16_t rearm_flag = is_send ? SVC_XPRT_FLAG_ADDED_SEND
+					      : SVC_XPRT_FLAG_ADDED_RECV;
+		uint16_t xp_flags;
+
+		if (ev->events & EPOLLHUP) {
+			SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
+			return NULL;
+		}
+
+		/*
+		 * MSG_ZEROCOPY completion: DO NOT call svc_ioq_zc_drain() here
+		 * on the epoll thread. drain calls recvmsg(MSG_ERRQUEUE) which
+		 * acquires lock_sock_nested() on the TCP socket — the same
+		 * lock tcp_sendmsg holds on the worker thread. That cross-
+		 * thread contention measured +1.25% CPU in flamegraph L3
+		 * (lock_sock_nested 1.96%→3.21%, __lock_sock spin +1.51%).
+		 *
+		 * The drain is deferred to svc_ioq_write() on the worker
+		 * thread, which already serialises all sends for this xprt
+		 * under IOQ_WRITING. The TAILQ_EMPTY(&rec->zcq) guard there
+		 * is the trigger. No extra flag needed.
+		 */
+
+		xp_flags = atomic_postclear_uint16_t_bits(&rec->xprt.xp_flags,
+							  rearm_flag);
+		if ((xp_flags & rearm_flag)
+		    && !(xp_flags & SVC_XPRT_FLAG_DESTROYED)) {
+			if (unlikely(svc_rqst_rearm_events(&rec->xprt,
+							   rearm_flag))) {
+				__warnx(TIRPC_DEBUG_FLAG_ERROR,
+					"%s: %p fd %d failed rearm after EPOLLERR",
+					__func__, &rec->xprt, rec->xprt.xp_fd);
+			}
+		}
+		SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
+		return NULL;
 	} else {
 		XPRT_UNIQUE_AUTO_TRACEPOINT(&rec->xprt, epoll_event, TRACE_INFO,
 			"Unhandled epoll event. ev_flag: {}", ev->events);
@@ -1813,6 +1904,10 @@ static void svc_rqst_epoll_loop(struct work_pool_entry *wpe)
 			__func__,
 			sr_rec, sr_rec->id_k, sr_rec->ev_refcnt,
 			sr_rec->ev_u.epoll.epoll_fd);
+
+		/* epoll_fd and events are closed/freed by
+		 * svc_rqst_rec_destroy() at final release.
+		 */
 	}
 
 	svc_complete_task(sr_rec, finished);

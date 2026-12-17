@@ -44,6 +44,10 @@
 #include <rpc/xdr_inline.h>
 #include "rpc_com.h"
 
+/* xdrref_proc_t adapters — keep public XDR helpers as classic 2-arg forms. */
+static bool xdr_rpcbs_addrlist_ref(XDR *, void *, u_int);
+static bool xdr_rpcbs_rmtcalllist_ref(XDR *, void *, u_int);
+
 /* Link list of all the stats about getport and getaddr */
 
 bool
@@ -60,7 +64,7 @@ xdr_rpcbs_addrlist(XDR *xdrs, rpcbs_addrlist *objp)
 	if (!xdr_string(xdrs, &objp->netid, RPC_MAXDATASIZE))
 		return (false);
 	if (!xdr_pointer(xdrs, (void **)&objp->next, sizeof(rpcbs_addrlist),
-			 (xdrproc_t) xdr_rpcbs_addrlist))
+			 1, xdr_rpcbs_addrlist_ref))
 		return (false);
 
 	return (true);
@@ -124,7 +128,7 @@ xdr_rpcbs_rmtcalllist(XDR *xdrs, rpcbs_rmtcalllist *objp)
 			return (false);
 		if (!xdr_pointer(xdrs, (void **)&objp->next,
 				 sizeof(rpcbs_rmtcalllist),
-				 (xdrproc_t) xdr_rpcbs_rmtcalllist))
+				 1, xdr_rpcbs_rmtcalllist_ref))
 			return (false);
 		return (true);
 	}
@@ -174,7 +178,7 @@ xdr_rpcbs_rmtcalllist(XDR *xdrs, rpcbs_rmtcalllist *objp)
 			return (false);
 		if (!xdr_pointer(xdrs, (void **)&objp->next,
 				 sizeof(rpcbs_rmtcalllist),
-				 (xdrproc_t) xdr_rpcbs_rmtcalllist))
+				 1, xdr_rpcbs_rmtcalllist_ref))
 			return (false);
 		return (true);
 	}
@@ -195,7 +199,7 @@ xdr_rpcbs_rmtcalllist(XDR *xdrs, rpcbs_rmtcalllist *objp)
 		return (false);
 	if (!xdr_pointer(xdrs, (void **)&objp->next,
 			 sizeof(rpcbs_rmtcalllist),
-			 (xdrproc_t) xdr_rpcbs_rmtcalllist))
+			 1, xdr_rpcbs_rmtcalllist_ref))
 		return (false);
 
 	return (true);
@@ -216,7 +220,7 @@ bool
 xdr_rpcbs_addrlist_ptr(XDR *xdrs, rpcbs_addrlist_ptr *objp)
 {
 	if (!xdr_pointer(xdrs, (void **)objp, sizeof(rpcbs_addrlist),
-			 (xdrproc_t) xdr_rpcbs_addrlist))
+			 1, xdr_rpcbs_addrlist_ref))
 		return (false);
 
 	return (true);
@@ -226,7 +230,7 @@ bool
 xdr_rpcbs_rmtcalllist_ptr(XDR *xdrs, rpcbs_rmtcalllist_ptr *objp)
 {
 	if (!xdr_pointer(xdrs, (void **)objp, sizeof(rpcbs_rmtcalllist),
-			 (xdrproc_t) xdr_rpcbs_rmtcalllist))
+			 1, xdr_rpcbs_rmtcalllist_ref))
 		return (false);
 
 	return (true);
@@ -262,4 +266,18 @@ xdr_rpcb_stat_byvers(XDR *xdrs, rpcb_stat_byvers objp)
 		return (false);
 
 	return (true);
+}
+
+static bool
+xdr_rpcbs_addrlist_ref(XDR *xdrs, void *objp, u_int count)
+{
+	(void)count;
+	return xdr_rpcbs_addrlist(xdrs, (rpcbs_addrlist *)objp);
+}
+
+static bool
+xdr_rpcbs_rmtcalllist_ref(XDR *xdrs, void *objp, u_int count)
+{
+	(void)count;
+	return xdr_rpcbs_rmtcalllist(xdrs, (rpcbs_rmtcalllist *)objp);
 }

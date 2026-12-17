@@ -85,14 +85,14 @@ svc_rdma_rendezvous(SVCXPRT *xprt)
 				| SVC_XPRT_FLAG_INITIALIZED;
 
 	ss = (struct sockaddr_storage *)rdma_get_local_addr(rdma_xprt->cm_id);
-	__rpc_address_setup(&rdma_xprt->sm_dr.xprt.xp_local);
-	memcpy(rdma_xprt->sm_dr.xprt.xp_local.nb.buf, ss,
-		rdma_xprt->sm_dr.xprt.xp_local.nb.len);
+
+	rdma_xprt->sm_dr.xprt.xp_local.ss = *ss;
+	rdma_xprt->sm_dr.xprt.xp_local.len = sockaddr_len(ss);
 
 	ss = (struct sockaddr_storage *)rdma_get_peer_addr(rdma_xprt->cm_id);
-	__rpc_address_setup(&rdma_xprt->sm_dr.xprt.xp_remote);
-	memcpy(rdma_xprt->sm_dr.xprt.xp_remote.nb.buf, ss,
-		rdma_xprt->sm_dr.xprt.xp_remote.nb.len);
+
+	rdma_xprt->sm_dr.xprt.xp_remote.ss = *ss;
+	rdma_xprt->sm_dr.xprt.xp_remote.len = sockaddr_len(ss);
 
 	rdma_xprt->sm_dr.xprt.xp_ip = mem_alloc(SOCK_NAME_MAX);
 	sprint_sockip(ss, rdma_xprt->sm_dr.xprt.xp_ip,
@@ -102,8 +102,8 @@ svc_rdma_rendezvous(SVCXPRT *xprt)
 	__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA,
 		"%s:%u local %p remote %p xprt %p remote ip %s",
 		__func__, __LINE__,
-		&rdma_xprt->sm_dr.xprt.xp_local.nb,
-		&rdma_xprt->sm_dr.xprt.xp_remote.nb,
+		&rdma_xprt->sm_dr.xprt.xp_local.ss,
+		&rdma_xprt->sm_dr.xprt.xp_remote.ss,
 		&rdma_xprt->sm_dr.xprt,
 		rdma_xprt->sm_dr.xprt.xp_ip);
 
@@ -161,18 +161,21 @@ svc_rdma_rendezvous(SVCXPRT *xprt)
 	__warnx(TIRPC_DEBUG_FLAG_RPC_RDMA,
 		"%s:%u New RDMA client connected xprt %p, xp_fd %d, "
 		"qp_num %d, xp_fd %d is_rdma_enabled %d to local port %d "
-		"from remote port %d ref %d epoll %#04x remote ip %s",
+		"from remote port %d ref %d epoll %#04x remote ip %s "
+		"rdma_connections=%u/%u",
 		__func__, __LINE__,
 		&rdma_xprt->sm_dr.xprt, rdma_xprt->sm_dr.xprt.xp_fd,
 		rdma_xprt->qp->qp_num,
 		rdma_xprt->sm_dr.xprt.xp_fd, rdma_xprt->sm_dr.xprt.xp_rdma,
-		rdma_xprt->sm_dr.xprt.xp_local.nb.buf ?
-		svc_get_port(rdma_xprt->sm_dr.xprt.xp_local.nb.buf) : 0,
-		rdma_xprt->sm_dr.xprt.xp_remote.nb.buf ?
-		svc_get_port(rdma_xprt->sm_dr.xprt.xp_remote.nb.buf) : 0,
+		rdma_xprt->sm_dr.xprt.xp_local.len ?
+		svc_get_port(&rdma_xprt->sm_dr.xprt.xp_local.ss) : 0,
+		rdma_xprt->sm_dr.xprt.xp_remote.len ?
+		svc_get_port(&rdma_xprt->sm_dr.xprt.xp_remote.ss) : 0,
 		rdma_xprt->sm_dr.xprt.xp_refcnt,
 		rdma_xprt->sm_dr.xprt.xp_flags,
-		rdma_xprt->sm_dr.xprt.xp_ip);
+		rdma_xprt->sm_dr.xprt.xp_ip,
+		svc_rdma_connection_count(),
+		__svc_params->max_rdma_connections);
 
 	return (XPRT_IDLE);
 }
@@ -235,7 +238,18 @@ svc_rdma_decode(struct svc_req *req)
 	}
 
 	if (req->rq_msg.rm_direction == REPLY) {
+		RDMAXPRT *rdma_xprt = (RDMAXPRT *)req->rq_xprt;
 		/* reply header (xprt OK) */
+		/* Decrement active_client_callbacks if this was a client callback */
+		uint32_t active = atomic_fetch_uint32_t(&rdma_xprt->active_client_callbacks);
+               if (active > 0) {
+                       atomic_dec_uint32_t(&rdma_xprt->active_client_callbacks);
+               } else {
+                       __warnx(TIRPC_DEBUG_FLAG_RPC_RDMA | TIRPC_DEBUG_FLAG_ERROR,
+                               "%s: active_client_callbacks already 0, skipping decrement "
+                               "to prevent underflow, xprt %p",
+                               __func__, req->rq_xprt);
+               }
 		clnt_req_process_reply(req->rq_xprt, req);
 		return XPRT_IDLE;
 	}
@@ -400,15 +414,21 @@ void
 svc_rdma_ops(SVCXPRT *xprt)
 {
 	static struct xp_ops ops;
+	static bool ops_initialized;
 
-	/* VARIABLES PROTECTED BY ops_lock: ops, xp_type */
+	/* VARIABLES PROTECTED BY ops_lock: ops, ops_initialized, xp_type */
 
 	mutex_lock(&ops_lock);
 
 	/* Fill in type of service */
 	xprt->xp_type = XPRT_RDMA;
 
-	if (ops.xp_recv == NULL) {
+	/* ops.xp_recv stays NULL, so it cannot be used as the initialized
+	 * marker; otherwise the user-data hooks set via SVC_CONTROL would be
+	 * reset on every call.
+	 */
+	if (!ops_initialized) {
+		ops_initialized = true;
 		ops.xp_recv = NULL;
 		ops.xp_stat = svc_rdma_stat;
 		ops.xp_decode = svc_rdma_decode;

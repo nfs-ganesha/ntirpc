@@ -158,7 +158,9 @@ svc_init(svc_init_params *params)
 		    original.gss_ctx_hash_partitions !=
 			params->gss_ctx_hash_partitions ||
 		    original.channels != params->channels ||
-		    original.thr_stack_size != params->thr_stack_size) {
+		    original.thr_stack_size != params->thr_stack_size ||
+		    original.tcp_zerocopy_enabled !=
+				params->tcp_zerocopy_enabled) {
 			__warnx(TIRPC_DEBUG_FLAG_WARN,
 				"%s: attempt to change non-updateable svc param",
 				__func__);
@@ -268,6 +270,30 @@ svc_init(svc_init_params *params)
 	__svc_params->max_rdma_connections = params->max_rdma_connections;
 #endif
 
+/* TCP zerocopy parameters (Linux MSG_ZEROCOPY) */
+#if defined(HAVE_TCP_ZEROCOPY) || (defined(__linux__) && defined(MSG_ZEROCOPY) && defined(SO_ZEROCOPY))
+	if (!update) {
+		__svc_params->tcp_zerocopy_enabled =
+			params->tcp_zerocopy_enabled;
+	}
+	{
+		uint32_t min_bytes = (params->tcp_zerocopy_min_bytes > 0)
+			? params->tcp_zerocopy_min_bytes
+			: (update ? 0 : 16384); /* 16 KiB default */
+		if (min_bytes > 0) {
+			/* Round up to the next page-aligned size so that
+			 * MSG_ZEROCOPY zero-copy is always triggered on a
+			 * page boundary, avoiding partial-page copies.
+			 */
+			uint32_t page_size = (uint32_t)sysconf(_SC_PAGE_SIZE);
+			if (min_bytes & (page_size - 1))
+				min_bytes = (min_bytes + page_size - 1) &
+					    ~(page_size - 1);
+			__svc_params->tcp_zerocopy_min_bytes = min_bytes;
+		}
+	}
+#endif
+
 	if (!update)
 		__svc_params->initialized = true;
 
@@ -291,18 +317,17 @@ svc_init(svc_init_params *params)
 
 /*
  * This is used to set local and remote addresses in a way legacy
- * apps can deal with, at the same time setting up a corresponding
- * netbuf -- with no alloc/free needed.
+ * apps can deal with.
  */
 u_int
 __rpc_address_port(struct rpc_address *rpca)
 {
 	switch (rpca->ss.ss_family) {
 	case AF_INET:
-		return ntohs(((struct sockaddr_in *)rpca->nb.buf)->sin_port);
+		return ntohs(((struct sockaddr_in *)&rpca->ss)->sin_port);
 #ifdef INET6
 	case AF_INET6:
-		return ntohs(((struct sockaddr_in6 *)rpca->nb.buf)->sin6_port);
+		return ntohs(((struct sockaddr_in6 *)&rpca->ss)->sin6_port);
 #endif
 	case AF_LOCAL:
 #ifdef RPC_VSOCK
@@ -314,33 +339,6 @@ __rpc_address_port(struct rpc_address *rpca)
 		break;
 	}
 	return -1;
-}
-
-void
-__rpc_address_set_length(struct rpc_address *rpca, socklen_t sl)
-{
-	switch (rpca->ss.ss_family) {
-	case AF_INET:
-		rpca->nb.len = sl ? sl : sizeof(struct sockaddr_in);
-		break;
-#ifdef INET6
-	case AF_INET6:
-		rpca->nb.len = sl ? sl : sizeof(struct sockaddr_in6);
-		break;
-#endif
-	case AF_LOCAL:
-		rpca->nb.len = sl ? sl : sizeof(struct sockaddr);
-		break;
-#ifdef RPC_VSOCK
-	case AF_VSOCK:
-		rpca->nb.len = sl ? sl : sizeof(struct sockaddr_vm);
-		break;
-#endif /* VSOCK */
-	default:
-		rpca->nb.len = sl ? sl : sizeof(struct sockaddr);
-		rpca->ss.ss_family = AF_UNSPEC;
-		break;
-	}
 }
 
 /*
@@ -408,15 +406,14 @@ rpcb_it:
 			__func__, (unsigned)prog, (unsigned)vers,
 			nconf->nc_netid);
 
-		if (!xprt->xp_local.nb.buf || xprt->xp_local.nb.len == 0) {
+		if (xprt->xp_local.len == 0) {
 			__warnx(TIRPC_DEBUG_FLAG_SVC | TIRPC_DEBUG_FLAG_WARN,
-				"%s: xp_local.nb is empty or invalid",
-				__func__);
+				"%s: xp_local is empty or invalid", __func__);
 		}
 
 		/*LINTED const castaway */
 		dummy = rpcb_set(prog, vers, (struct netconfig *)nconf,
-				 &((SVCXPRT *)xprt)->xp_local.nb);
+				 &((SVCXPRT *)xprt)->xp_local.ss);
 
 		__warnx(TIRPC_DEBUG_FLAG_SVC,
 			"%s: rpcb_set returned %s",
