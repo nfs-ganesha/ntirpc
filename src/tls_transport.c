@@ -56,7 +56,7 @@ bool xprt_tls_init(const char *cert_file, const char *key_file,
 	}
 }
 
-/* Initialize TLS for a transport */
+/* Initialize TLS for a transport. The caller holds tls_lock. */
 bool xp_tls_init_impl(SVCXPRT *xprt)
 {
 	int ret;
@@ -85,7 +85,6 @@ bool xp_tls_init_impl(SVCXPRT *xprt)
 	LogEventTLS(TLS_HANDSHAKE, "trying TLS connection for fd %" PRId32
 		    " client: %s", xprt->xp_fd, ip);
 
-	pthread_mutex_lock(&(xprt->xp_tls.tls_lock));
 	/* Create TLS context if not already created */
 	if (!xprt->xp_tls.tls_ctx) {
 		xprt->xp_tls.tls_ctx =
@@ -133,7 +132,6 @@ bool xp_tls_init_impl(SVCXPRT *xprt)
 
 	ret = true;
 out:
-	pthread_mutex_unlock(&(xprt->xp_tls.tls_lock));
 	return ret;
 }
 
@@ -215,13 +213,19 @@ void xp_tls_close_impl(SVCXPRT *xprt)
 	pthread_mutex_unlock(&(xprt->xp_tls.tls_lock));
 }
 
-/* Initialize TLS operations for a transport */
-bool svc_tls_init_xprt(SVCXPRT *xprt)
+/*
+ * Keep the other threads from reading the socket until the handshake is over.
+ * The receive event is armed again before a request is processed, so from the
+ * moment the client may start its handshake another thread can get to
+ * svc_tls_recv(): it has to find tls_enabled set and tls_lock taken by then, or
+ * it takes the bytes of the handshake for a record in the clear.
+ *
+ * When this returns true, svc_tls_handshake_xprt() has to follow.
+ */
+bool svc_tls_hold_xprt(SVCXPRT *xprt)
 {
-	bool ret = false;
-
 	if (!xprt) {
-		return ret;
+		return false;
 	}
 
 	/*
@@ -243,11 +247,19 @@ bool svc_tls_init_xprt(SVCXPRT *xprt)
 
 	/* Initialize TLS structure */
 	pthread_mutex_init(&(xprt->xp_tls.tls_lock), NULL);
-	xprt->xp_tls.tls_enabled = true;
+	pthread_mutex_lock(&(xprt->xp_tls.tls_lock));
 	xprt->xp_tls.tls_ctx = NULL;
 	xprt->xp_tls.tls_established = false;
+	atomic_thread_fence(memory_order_release);
+	xprt->xp_tls.tls_enabled = true;
+	return true;
+}
 
-	ret = xp_tls_init_impl(xprt);
+/* Do the handshake of a transport that svc_tls_hold_xprt() holds */
+bool svc_tls_handshake_xprt(SVCXPRT *xprt)
+{
+	bool ret = xp_tls_init_impl(xprt);
+
 	if (ret == false) {
 		xp_tls_reset_xprt(xprt);
 		LogEventTLS(TLS_HANDSHAKE, "TLS disabled xprt:%p fd:%" PRId32 ,
@@ -257,7 +269,14 @@ bool svc_tls_init_xprt(SVCXPRT *xprt)
 		LogDebugTLS(TLS_HANDSHAKE, "TLS enabled xprt:%p fd:%" PRId32 ,
 			    xprt, xprt->xp_fd);
 	}
+	pthread_mutex_unlock(&(xprt->xp_tls.tls_lock));
 	return ret;
+}
+
+/* Initialize TLS operations for a transport */
+bool svc_tls_init_xprt(SVCXPRT *xprt)
+{
+	return svc_tls_hold_xprt(xprt) && svc_tls_handshake_xprt(xprt);
 }
 
 bool is_tls_clienthello(int fd)
