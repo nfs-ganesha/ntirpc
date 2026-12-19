@@ -177,6 +177,7 @@ typedef struct xdr_uio {
 #define XDR_FLAG_CKSUM		0x0001
 #define XDR_FLAG_FREE		0x0002
 #define XDR_FLAG_VIO		0x0004
+#define XDR_FLAG_RDMA_REASSEMBLED 0x0008 /* positioned Read chunks in XDR order */
 
 /*
  * The XDR handle.

@@ -1549,6 +1549,82 @@ xdr_rdma_clnt_reply(XDR *xdrs, u_int32_t xid)
 	return (true);
 }
 
+/*
+ * RFC 8166: positions refer to the un-reduced RPC message. Segments
+ * with the same position form one chunk, padded once, as a whole.
+ * Leave their data in registered memory for XDR_FILLBUFS (NFS WRITE).
+ * Only the small intervening inline fields need to be copied.
+ */
+static bool
+xdr_rdma_reassemble_call(struct rpc_rdma_cbc *cbc,
+                         const struct xdr_read_list *reads, uint32_t count)
+{
+	struct xdr_ioq *recvq = &cbc->recvq;
+	struct poolq_head *queue = &recvq->ioq_uv.uvqh;
+	RDMAXPRT *xprt = x_rdma_xprt(recvq->xdrs);
+	struct xdr_ioq_uv *head = cbc->call_uv;
+	struct poolq_entry *segment = TAILQ_NEXT(&head->uvq, q);
+	uint8_t *inline_data = head->v.vio_head;
+	uint8_t *inline_end = head->v.vio_tail;
+	uint64_t logical = 0;
+	size_t pad = 0;
+	uint32_t i = 0;
+
+	for (;;) {
+		size_t remaining = inline_end - inline_data;
+		uint64_t position = i == count ? logical + remaining :
+			ntohl(reads[i].position);
+		size_t gap;
+		uint64_t length = 0;
+
+		if (position < logical || position - logical > remaining ||
+		    (position & 3))
+			return false;
+		gap = position - logical;
+		if (i == 0) {
+			head->v.vio_tail = inline_data + gap;
+		} else if (pad || gap) {
+			struct poolq_entry *entry = xdr_rdma_ioq_uv_fetch(recvq,
+				&xprt->inbufs_hdr.uvqh, "read chunk inline tail",
+				1, IOQ_FLAG_NONE);
+			struct xdr_ioq_uv *uv = IOQ_(entry);
+			/* Keep the following inline XDR words aligned. */
+			size_t skip = pad ? BYTES_PER_XDR_UNIT - pad : 0;
+
+			if (skip + pad + gap > ioquv_size(uv))
+				return false;
+			uv->v.vio_head = uv->v.vio_base + skip;
+			memset(uv->v.vio_head, 0, pad);
+			memcpy(uv->v.vio_head + pad, inline_data, gap);
+			uv->v.vio_tail = uv->v.vio_head + pad + gap;
+			if (segment) {
+				pthread_mutex_lock(&queue->qmutex);
+				TAILQ_REMOVE(&queue->qh, entry, q);
+				TAILQ_INSERT_BEFORE(segment, entry, q);
+				pthread_mutex_unlock(&queue->qmutex);
+			}
+		}
+		inline_data += gap;
+		if (i == count)
+			break;
+
+		do {
+			if (!segment)
+				return false;
+			length += ioquv_length(IOQ_(segment));
+			segment = TAILQ_NEXT(segment, q);
+			i++;
+		} while (i < count && ntohl(reads[i].position) == position);
+
+		pad = -length & (BYTES_PER_XDR_UNIT - 1);
+		logical = position + length + pad;
+	}
+
+	xdr_ioq_reset(recvq, head->v.vio_head - head->v.vio_base);
+	recvq->xdrs->x_flags |= XDR_FLAG_RDMA_REASSEMBLED;
+	return true;
+}
+
 /** xdr_rdma_svc_recv
  *
  * Server assembles a call request
@@ -1644,6 +1720,7 @@ xdr_rdma_svc_recv(struct rpc_rdma_cbc *cbc, u_int32_t xid)
 	}
 
 	/* locate NFS/RDMA (RFC-5666) chunk positions */
+	cbc->recvq.xdrs->x_flags &= ~XDR_FLAG_RDMA_REASSEMBLED;
 	cbc->read_chunk = xdr_rdma_get_read_list(cmsg);
 
 	__warnx(TIRPC_DEBUG_FLAG_XDR, "%s:%d read chunk %p present %u position %u",
@@ -1923,6 +2000,12 @@ xdr_rdma_svc_recv(struct rpc_rdma_cbc *cbc, u_int32_t xid)
 
 	pthread_mutex_unlock(&cbc->freeq.ioq_uv.uvqh.qmutex);
 	pthread_mutex_unlock(&cbc->recvq.ioq_uv.uvqh.qmutex);
+
+	const struct xdr_read_list *reads = rl(xdr_rdma_get_read_list(cmsg));
+	/* Long Calls carry their reduced RPC stream in a Position Zero chunk. */
+	if (status && ntohl(cmsg->rdma_type) == RDMA_MSG &&
+	    read_chunk_count && reads->position != 0)
+		status = xdr_rdma_reassemble_call(cbc, reads, read_chunk_count);
 
 	rpcrdma_dump_msg(IOQ_(TAILQ_FIRST(&cbc->recvq.ioq_uv.uvqh.qh)),
 			 "call chunk", cmsg->rdma_xid);
