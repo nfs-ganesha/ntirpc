@@ -863,13 +863,14 @@ __rpc_taddr2uaddr_af(int af, const struct sockaddr_storage *ss)
 struct sockaddr_storage *
 __rpc_uaddr2taddr_af(int af, const char *uaddr)
 {
-	struct sockaddr_storage *ret = mem_zalloc(sizeof(*ret));
+	struct sockaddr_storage *ret;
 	char *addrstr, *p;
 	unsigned port, portlo, porthi;
 
 	port = 0;
 	if (uaddr == NULL)
 		return NULL;
+	ret = mem_zalloc(sizeof(*ret));
 	addrstr = mem_strdup(uaddr);
 
 	/*
@@ -878,14 +879,20 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 	 */
 	if (*addrstr != '/') {
 		p = strrchr(addrstr, '.');
-		if (p == NULL)
+		if (p == NULL) {
+			mem_free(ret, sizeof(*ret));
+			ret = NULL;
 			goto out;
+		}
 		portlo = (unsigned)atoi(p + 1);
 		*p = '\0';
 
 		p = strrchr(addrstr, '.');
-		if (p == NULL)
+		if (p == NULL) {
+			mem_free(ret, sizeof(*ret));
+			ret = NULL;
 			goto out;
+		}
 		porthi = (unsigned)atoi(p + 1);
 		*p = '\0';
 		port = (porthi << 8) | portlo;
