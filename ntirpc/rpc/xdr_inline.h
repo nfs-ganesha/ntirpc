@@ -959,7 +959,10 @@ xdr_string_decode(XDR *xdrs, char **cpp, u_int maxsize)
 
 	ret = xdr_opaque_decode(xdrs, sp, size);
 	if (!ret) {
-		mem_free(sp, nodesize);
+		if (!*cpp) {
+			/* Only free if we allocated */
+			mem_free(sp, nodesize);
+		}
 		return (ret);
 	}
 	sp[size] = '\0';
