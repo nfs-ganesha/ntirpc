@@ -19,4 +19,6 @@ extern bool xprt_tls_init(const char *cert_file, const char *key_file,
 		const char *ca_file, const char *ciphers,
 		const char *min_version, bool ktls, bool debug);
 extern bool svc_tls_init_xprt(SVCXPRT *xprt);
+extern bool svc_tls_hold_xprt(SVCXPRT *xprt);
+extern bool svc_tls_handshake_xprt(SVCXPRT *xprt);
 #endif /*  USE_TLS */

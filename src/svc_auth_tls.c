@@ -47,7 +47,7 @@ bool svcauth_tls_send_response(struct svc_req *req)
 {
 	SVCXPRT *xprt = req->rq_xprt;
 	char starttls_token[STARTTLS_TOKEN_LEN];
-	bool res = true;
+	bool held;
 	int rc = 0;
 
 	/* Prepare STARTTLS token */
@@ -65,20 +65,20 @@ bool svcauth_tls_send_response(struct svc_req *req)
 	req->rq_msg.RPCM_ack.ar_results.proc = (xdrproc_t)xdr_void;
 	req->rq_msg.rm_direction = REPLY;
 	req->rq_msg.rm_reply.rp_stat = MSG_ACCEPTED;
+	/* The client starts the handshake as soon as it has the reply */
+	held = svc_tls_hold_xprt(xprt);
 	/* Send the reply using existing RPC infrastructure */
 	rc = svc_sendreply(req);
 	if (rc >= XPRT_DIED) {
 		LogDebugTLS(TLS_HANDSHAKE,
 			    "svc_sendreply failed for AUTH_TLS response on fd %"
 			    PRId32, xprt->xp_fd);
-		res = false;
 	} else {
 		LogDebugTLS(TLS_HANDSHAKE,
 			    "AUTH_TLS STARTTLS response sent on fd %" PRId32,
 			    xprt->xp_fd);
 	}
-	res = svc_tls_init_xprt(xprt);
-	return res;
+	return held && svc_tls_handshake_xprt(xprt);
 }
 
 /**
