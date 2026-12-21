@@ -940,11 +940,13 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 	break;
 #endif /* VSOCK */
 	case AF_LOCAL:
+	{
 		struct sockaddr_un *sun = (struct sockaddr_un *)ret;
 
 		sun->sun_family = AF_LOCAL;
 		strlcpy(sun->sun_path, addrstr, sizeof(sun->sun_path));
-		break;
+	}
+	break;
 	default:
 		mem_free(ret, sizeof(*ret));
 		ret = NULL;
