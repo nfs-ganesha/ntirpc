@@ -1936,6 +1936,183 @@ xdr_rdma_svc_recv(struct rpc_rdma_cbc *cbc, u_int32_t xid)
 	return status;
 }
 
+/*
+ * uvq_fetch of the sendq while a reply is encoded: the buffers set up by
+ * xdr_rdma_svc_reply() are not always enough, as when the reply goes on
+ * after the data of a READ (two READs in a COMPOUND, an operation after a
+ * READ, ...).  Take another header buffer from the pool, which grows if
+ * it has to.  xdr_rdma_svc_reply_gather() gives them back before the reply
+ * is sent.
+ */
+static struct poolq_entry *
+xdr_rdma_svc_reply_fetch(struct xdr_ioq *xioq, struct poolq_head *ioqh,
+			 char *comment, u_int count, u_int ioq_flags)
+{
+	RDMAXPRT *rdma_xprt = xioq->xdrs[0].x_lib[1];
+	struct poolq_entry *have;
+
+	have = xdr_rdma_ioq_uv_fetch(xioq, &rdma_xprt->outbufs_hdr.uvqh,
+				     "sreply more", 1, IOQ_FLAG_NONE);
+	if (have) {
+		IOQ_(have)->v.vio_head =
+		IOQ_(have)->v.vio_tail = IOQ_(have)->v.vio_base;
+		IOQ_(have)->v.vio_wrap = (char *)IOQ_(have)->v.vio_base
+					+ rdma_xprt->sm_dr.send_hdr_sz;
+	}
+	return have;
+}
+
+/*
+ * Do two of the protocol's buffers in the reply share memory?
+ *
+ * The data of each READ or READDIR must be in a buffer of its own.  If the
+ * protocol gave the same buffer to two of them (the request has only one
+ * RDMA data buffer), the second one's data was written over the first's,
+ * and the reply must not be sent.
+ */
+static bool
+xdr_rdma_reply_bufs_overlap(struct poolq_entry *first)
+{
+	struct poolq_entry *a, *b;
+
+	for (a = first; a; a = TAILQ_NEXT(a, q)) {
+		struct xdr_ioq_uv *ua = IOQ_(a);
+
+		if (!(ua->u.uio_flags & UIO_FLAG_REFER) || !ioquv_length(ua))
+			continue;
+		for (b = TAILQ_NEXT(a, q); b; b = TAILQ_NEXT(b, q)) {
+			struct xdr_ioq_uv *ub = IOQ_(b);
+
+			if (!(ub->u.uio_flags & UIO_FLAG_REFER) ||
+			    !ioquv_length(ub))
+				continue;
+			if ((uint8_t *)ua->v.vio_head < (uint8_t *)ub->v.vio_tail
+			    && (uint8_t *)ub->v.vio_head
+			       < (uint8_t *)ua->v.vio_tail)
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Before an encoded reply is sent, put it in the only shape
+ * xdr_rdma_svc_flushout() knows: the header buffer, then (for the data of
+ * a READ or READDIR) one buffer of data, then the other buffers set up by
+ * xdr_rdma_svc_reply(), still empty, one for each chunk segment.  That is
+ * what there is when the data of the only READ ends the reply.
+ *
+ * When there is more, everything after the header buffer is copied to its
+ * end, and the buffers that were added while encoding go back to the pool.
+ * With a Write chunk (and no Reply chunk) the data of the first READ goes
+ * to the Write chunk, so it stays as it is: only what follows it is copied,
+ * and is sent inline.
+ *
+ * A reply in which the data of two operations shares a buffer is not sent:
+ * see xdr_rdma_reply_bufs_overlap().
+ *
+ * @param[IN] cbc	the reply, encoded in cbc->sendq
+ * @param[IN] write_chunk	the first data item goes to a Write chunk
+ * @param[IN] inline_only	no Reply chunk: the header buffer is sent
+ *				inline, so it may not grow past send_hdr_sz
+ *
+ * @return false if the reply cannot be sent
+ */
+static bool
+xdr_rdma_svc_reply_gather(struct rpc_rdma_cbc *cbc, RDMAXPRT *rdma_xprt,
+			  bool write_chunk, bool inline_only)
+{
+	struct xdr_ioq *xioq = &cbc->sendq;
+	struct xdr_ioq_uv *head_uv = IOQ_(TAILQ_FIRST(&xioq->ioq_uv.uvqh.qh));
+	struct poolq_entry *have, *first;
+	uint8_t *limit;
+	size_t total = 0;
+	uint32_t count = 0, kept = 0;
+	bool needed = false;
+
+	first = TAILQ_NEXT(&head_uv->uvq, q);
+	for (have = first; have; have = TAILQ_NEXT(have, q)) {
+		if (++count > 1 && ioquv_length(IOQ_(have)))
+			needed = true;
+	}
+	if (count > cbc->reply_bufs)
+		needed = true;
+	if (!needed)
+		return true;
+
+	if (xdr_rdma_reply_bufs_overlap(first)) {
+		__warnx(TIRPC_DEBUG_FLAG_ERROR,
+			"%s() cbc %p the data of two operations is in the "
+			"same buffer: not sending the reply", __func__, cbc);
+		return false;
+	}
+
+	have = first;
+	if (write_chunk && have &&
+	    (IOQ_(have)->u.uio_flags & UIO_FLAG_REFER)) {
+		/* data for the Write chunk: leave it */
+		have = TAILQ_NEXT(have, q);
+		kept = 1;
+	}
+	first = have;
+
+	for (have = first; have; have = TAILQ_NEXT(have, q))
+		total += ioquv_length(IOQ_(have));
+
+	limit = head_uv->v.vio_wrap;
+	if (inline_only &&
+	    (uint8_t *)head_uv->v.vio_head + rdma_xprt->sm_dr.send_hdr_sz
+	    < limit)
+		limit = (uint8_t *)head_uv->v.vio_head
+			+ rdma_xprt->sm_dr.send_hdr_sz;
+	if (total > (uintptr_t)limit - (uintptr_t)head_uv->v.vio_tail) {
+		__warnx(TIRPC_DEBUG_FLAG_ERROR,
+			"%s() cbc %p reply of %zu + %zu bytes does not fit "
+			"in %zu (%s)", __func__, cbc,
+			(size_t)ioquv_length(head_uv), total,
+			(size_t)((uintptr_t)limit
+				 - (uintptr_t)head_uv->v.vio_head),
+			inline_only ? "inline" : "reply chunk");
+		return false;
+	}
+
+	__warnx(TIRPC_DEBUG_FLAG_XDR,
+		"%s() cbc %p %u buffers, %zu bytes after the header (%zu)",
+		__func__, cbc, count, total, (size_t)ioquv_length(head_uv));
+
+	have = first;
+	while (have) {
+		struct poolq_entry *next = TAILQ_NEXT(have, q);
+		struct xdr_ioq_uv *uv = IOQ_(have);
+		size_t len = ioquv_length(uv);
+
+		memcpy(head_uv->v.vio_tail, uv->v.vio_head, len);
+		head_uv->v.vio_tail += len;
+
+		/* the data is copied: let the protocol have its buffer
+		 * back, and this one is empty again */
+		if (uv->u.uio_flags & UIO_FLAG_REFER) {
+			struct xdr_uio *uio = uv->u.uio_refer;
+
+			uio->uio_release(uio, UIO_FLAG_NONE);
+		}
+		uv->u = uv->rdma_u;
+		uv->v = uv->rdma_v;
+
+		if (kept < cbc->reply_bufs) {
+			kept++;
+		} else {
+			pthread_mutex_lock(&xioq->ioq_uv.uvqh.qmutex);
+			TAILQ_REMOVE(&xioq->ioq_uv.uvqh.qh, have, q);
+			(xioq->ioq_uv.uvqh.qcount)--;
+			pthread_mutex_unlock(&xioq->ioq_uv.uvqh.qmutex);
+			xdr_rdma_ioq_uv_release(uv);
+		}
+		have = next;
+	}
+	return true;
+}
+
 /** xdr_rdma_svc_reply
  *
  * Server prepares for a reply
@@ -2098,6 +2275,11 @@ xdr_rdma_svc_reply(struct rpc_rdma_cbc *cbc, u_int32_t xid,
 		if (!allocate_header)
 			xdr_ioq_reset(&cbc->sendq, 0);
 	}
+
+	/* What follows the header buffer, for xdr_rdma_svc_reply_gather(),
+	 * and more buffers if the reply needs them */
+	cbc->reply_bufs = cbc->sendq.ioq_uv.uvqh.qcount - 1;
+	cbc->sendq.ioq_uv.uvq_fetch = xdr_rdma_svc_reply_fetch;
 
         __warnx(TIRPC_DEBUG_FLAG_XDR, "%s: cbc %p recvq %p %d sendq %p %d rdma_xprt %p",
                 __func__, cbc, &cbc->recvq, cbc->recvq.ioq_uv.uvqh.qcount, &cbc->sendq,
@@ -2288,6 +2470,13 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 			__func__, ntohl(cmsg->rdma_xid), ntohl(msg->rm_xid));
 		return (false);
 	}
+
+	/* the reply is encoded: no more buffers for it */
+	cbc->sendq.ioq_uv.uvq_fetch = xdr_rdma_ioq_uv_fetch_nothing;
+
+	if (!xdr_rdma_svc_reply_gather(cbc, rdma_xprt, write_chunk,
+				       wl(cbc->reply_chunk)->present == 0))
+		return (false);
 
 	/* usurp the sendq for the head, move to recvq later */
 	/* Allocate seperate buf to send RPCoRDMA header */
