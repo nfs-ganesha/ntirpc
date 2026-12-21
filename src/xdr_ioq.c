@@ -864,6 +864,17 @@ xdr_ioq_uv_append(struct xdr_ioq *xioq, u_int ioq_flags)
 						"next buffer", 1,
 						IOQ_FLAG_NONE);
 
+		if (!have) {
+			/* The queue cannot grow (e.g. an RDMA reply, whose
+			 * buffers are all set up before encoding): the caller
+			 * has to fail the encode.
+			 */
+			__warnx(TIRPC_DEBUG_FLAG_ERROR,
+				"%s() xioq %p no buffer to append",
+				__func__, xioq);
+			return (NULL);
+		}
+
 		/* poolq_entry is the top element of xdr_ioq_uv */
 		uv = IOQ_(have);
 		assert((void *)uv == (void *)have);
@@ -975,6 +986,8 @@ xdr_ioq_putunit(XDR *xdrs, const uint32_t v)
 		uv = xdr_ioq_uv_advance(XIOQ(xdrs));
 		if (!uv) {
 			uv = xdr_ioq_uv_append(XIOQ(xdrs), IOQ_FLAG_BALLOC);
+			if (!uv)
+				return (false);
 		} else {
 			xdr_ioq_uv_update(XIOQ(xdrs), uv);
 		}
@@ -1206,6 +1219,8 @@ xdr_ioq_putbytes(XDR *xdrs, const char *addr, u_int len)
 			if (!uv) {
 				uv = xdr_ioq_uv_append(XIOQ(xdrs),
 							IOQ_FLAG_BALLOC);
+				if (!uv)
+					return (false);
 			} else {
 				xdr_ioq_uv_update(XIOQ(xdrs), uv);
 			}
@@ -1292,10 +1307,13 @@ xdr_ioq_putbufs(XDR *xdrs, xdr_uio *uio, u_int flags)
 	for (ix = 0; ix < uio->uio_count; ++ix) {
 		/* advance fill pointer, do not allocate buffers, refs =1 */
 		uv = xdr_ioq_uv_advance(XIOQ(xdrs));
-		if (!uv)
+		if (!uv) {
 			uv = xdr_ioq_uv_append(XIOQ(xdrs), flags);
-		else
+			if (!uv)
+				return (false);
+		} else {
 			xdr_ioq_uv_update(XIOQ(xdrs), uv);
+		}
 
 		v = &(uio->uio_vio[ix]);
 		uv->u.uio_flags = UIO_FLAG_REFER;
@@ -1545,10 +1563,13 @@ xdr_ioq_newbuf(XDR *xdrs)
 	 */
 	uv = xdr_ioq_uv_advance(XIOQ(xdrs));
 
-	if (!uv)
+	if (!uv) {
 		uv = xdr_ioq_uv_append(XIOQ(xdrs), IOQ_FLAG_BALLOC);
-	else
+		if (!uv)
+			return false;
+	} else {
 		xdr_ioq_uv_update(XIOQ(xdrs), uv);
+	}
 
 	__warnx(TIRPC_DEBUG_FLAG_XDR,
 		"%s() uv %p",
