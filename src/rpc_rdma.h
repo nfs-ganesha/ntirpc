@@ -123,6 +123,8 @@ struct rpc_rdma_cbc {
 	struct poolq_entry cbc_list;
 	uint8_t *non_registered_buf;
 	int non_registered_buf_len;
+	uint32_t reply_bufs;	/* buffers set up for a reply after its
+				 * header buffer, see xdr_rdma_svc_reply() */
 	pthread_cond_t cb_done;
 	pthread_mutex_t cb_done_mutex;
 
