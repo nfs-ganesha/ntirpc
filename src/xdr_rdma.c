@@ -164,7 +164,9 @@ enum rdma_proc {
 
 enum rpcrdma_errcode {
 	RDMA_ERR_VERS = 1,
-	RDMA_ERR_BADHEADER = 2
+	RDMA_ERR_BADHEADER = 2,
+	RDMA_ERR_CHUNK = 2	/* RFC 8166 name: also a reply too big for
+				 * the chunk the client gave for it */
 };
 
 struct rpcrdma_err_vers {
@@ -2187,6 +2189,45 @@ xdr_rdma_clnt_flushout(struct rpc_rdma_cbc *cbc)
 	return (true);
 }
 
+/**
+ * Does the reply fit the chunk the client gave for it?
+ *
+ * With rdma_buf_used, the rdma_buf_len bytes are spread over the segments.
+ * Without, each buffer left in the sendq is written to its own segment.
+ * Either way, what does not fit would otherwise be dropped (or written past
+ * the end of a segment).
+ */
+static bool
+xdr_rdma_reply_fits(struct rpc_rdma_cbc *cbc, wl_t *reply_array,
+		    bool rdma_buf_used, uint32_t rdma_buf_len)
+{
+	struct poolq_entry *have = TAILQ_FIRST(&cbc->sendq.ioq_uv.uvqh.qh);
+	uint32_t n = ntohl(reply_array->elements);
+	uint64_t room = 0;
+	uint32_t i;
+
+	for (i = 0; i < n; i++) {
+		uint32_t length = ntohl(reply_array->entry[i].target.length);
+
+		room += length;
+		if (!rdma_buf_used && have) {
+			if (ioquv_length(IOQ_(have)) > length)
+				return false;
+			have = TAILQ_NEXT(have, q);
+		}
+	}
+
+	if (rdma_buf_used)
+		return rdma_buf_len <= room;
+
+	/* nothing left over for segments the client did not give */
+	for (; have; have = TAILQ_NEXT(have, q)) {
+		if (ioquv_length(IOQ_(have)))
+			return false;
+	}
+	return true;
+}
+
 /** xdr_rdma_svc_flushout
  *
  * @param[IN] cbc	combined callback context
@@ -2235,6 +2276,8 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 	uint8_t *rdma_buf_addr = NULL, *non_registered_buf = NULL;
 	int rdma_buf_len = 0, non_registered_buf_len = 0;
 	bool ret = true;
+	bool reply_too_big = false;
+	uint32_t *err_tail = NULL;
 
 	if (!cbc) {
 		__warnx(TIRPC_DEBUG_FLAG_ERROR,
@@ -2420,6 +2463,38 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 		__warnx(TIRPC_DEBUG_FLAG_XDR, "first_send_buf_uv %d write_chunk %d",
 			ioquv_length(first_send_buf_uv), write_chunk);
 
+		if (!xdr_rdma_reply_fits(cbc, reply_array, rdma_buf_used,
+					 rdma_buf_len)) {
+			/* Writing what fits and dropping the rest would hand
+			 * the client a reply that is cut short: tell it the
+			 * chunk is too small instead (RFC 8166, ERR_CHUNK).
+			 * Nothing has been written to the client yet.
+			 */
+			__warnx(TIRPC_DEBUG_FLAG_ERROR,
+				"%s() xid %" PRIu32 ": reply does not fit the "
+				"client's %s chunk, sending ERR_CHUNK",
+				__func__, ntohl(msg->rm_xid),
+				write_chunk ? "Write" : "Reply");
+			reply_too_big = true;
+
+			/* give the uv back its own buffer, not the protocol's */
+			if (first_send_buf_uv &&
+			    (first_send_buf_uv->u.uio_flags & UIO_FLAG_REFER)) {
+				first_send_buf_uv->v = first_send_buf_uv->rdma_v;
+				first_send_buf_uv->u = first_send_buf_uv->rdma_u;
+			}
+			/* the RPC reply is not sent at all */
+			if (add_nfs_header) {
+				xdr_rdma_ioq_uv_release(nfs_header_uv);
+				add_nfs_header = 0;
+			}
+
+			err_tail = &rmsg->rdma_type;
+			*err_tail++ = htonl(RDMA_ERROR);
+			*err_tail++ = htonl(RDMA_ERR_CHUNK);
+			goto reply_chunk_done;
+		}
+
 		w_array->present = htonl(1);
 
 		rdma_head_uv->v.vio_tail = rdma_head_uv->v.vio_head
@@ -2475,6 +2550,10 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 				rdma_buf_len = rdma_buf_len - write_len;
 			}
 
+			/* tell the client how much went into this segment,
+			 * not how big it was */
+			w_seg->length = htonl(ioquv_length(send_uv));
+
 			if (xdr_rdma_async_write_cb(rdma_xprt, cbc, 1, w_seg)) {
 				__warnx(TIRPC_DEBUG_FLAG_ERROR, "%s rdma_write failed rdma_xprt %p "
 				    "cbc %p", __func__, rdma_xprt, cbc);
@@ -2505,6 +2584,7 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 			reply_array1->present = 0;
 		}
 
+reply_chunk_done:
 		assert(cbc->freeq.ioq_uv.uvqh.qcount == 0);
 
 		pthread_mutex_lock(&cbc->freeq.ioq_uv.uvqh.qmutex);
@@ -2517,8 +2597,11 @@ xdr_rdma_svc_flushout(struct rpc_rdma_cbc *cbc, bool rdma_buf_used)
 		pthread_mutex_unlock(&cbc->sendq.ioq_uv.uvqh.qmutex);
 		pthread_mutex_unlock(&cbc->freeq.ioq_uv.uvqh.qmutex);
 
-		rdma_head_uv->v.vio_tail = rdma_head_uv->v.vio_head
-					+ xdr_rdma_header_length(rmsg);
+		if (reply_too_big)
+			rdma_head_uv->v.vio_tail = (uint8_t *)err_tail;
+		else
+			rdma_head_uv->v.vio_tail = rdma_head_uv->v.vio_head
+						+ xdr_rdma_header_length(rmsg);
 
 	}
 
