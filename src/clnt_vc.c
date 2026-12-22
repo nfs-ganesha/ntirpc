@@ -442,8 +442,7 @@ clnt_vc_control(CLIENT *clnt, u_int request, void *info)
 		*(int *)info = rec->xprt.xp_fd;
 		break;
 	case CLGET_SVC_ADDR:
-		/* The caller should not free this memory area */
-		ct->ct_raddr = *(struct sockaddr_storage *)info;
+		*(struct sockaddr_storage *)info = ct->ct_raddr;
 		break;
 
 	case CLGET_XID:
